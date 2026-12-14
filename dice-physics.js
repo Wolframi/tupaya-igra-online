@@ -190,9 +190,16 @@ function simulateThrow(roll, restingPose, pawns, aim, { random, scale, bouncy, t
   world.addBody(die);
 
   const poses = [];
+  const floorImpacts = [];
   const spinStart = 12;
   let apex = position.y;
   let tick = 0;
+  let floorSpeed = 0;
+  die.addEventListener("collide", ({ body, contact }) => {
+    if (body === ground) {
+      floorSpeed = Math.max(floorSpeed, contact.getImpactVelocityAlongNormal());
+    }
+  });
   for (; tick < maxSteps; tick++) {
     if (tick % ticksPerFrame === 0) poses.push([die.position.clone(), die.quaternion.clone()]);
     // Let the die clear the floor before it starts spinning.
@@ -200,7 +207,10 @@ function simulateThrow(roll, restingPose, pawns, aim, { random, scale, bouncy, t
     // Let the first hard landing rebound and damp the small contacts as the die settles.
     const impact = Math.min(1, Math.max(0, -die.velocity.y / 5.4));
     floorContact.restitution = .31 + landingBounce * impact;
+    floorSpeed = 0;
     world.step(step);
+    // A landing can create several contact points. Use the strongest one.
+    if (floorSpeed >= .45) floorImpacts.push({ tick: tick + 1, speed: floorSpeed });
     apex = Math.max(apex, die.position.y);
     if (die.sleepState === Body.SLEEPING) break;
   }
@@ -234,7 +244,11 @@ function simulateThrow(roll, restingPose, pawns, aim, { random, scale, bouncy, t
     return [...center.toArray(), ...orientation.mult(rotation).toArray()].map(value => Math.round(value * 10000) / 10000);
   });
   if (restingPose) frames[0] = restingPose;
-  return { frames, ...pawnReactions(frames, pawns, scale) };
+  const floorSounds = floorImpacts.map(({ tick, speed }) => ({
+    progress: Math.min(1, tick / (ticksPerFrame * (frames.length - 1))),
+    volume: Math.min(1, speed / 9)
+  }));
+  return { frames, floorSounds, ...pawnReactions(frames, pawns, scale) };
 }
 
 function rollDice(roll, restingPose, pawns, aim = null, { target = null, random = Math.random, scale = 1, bouncy = false, turbo = false } = {}) {

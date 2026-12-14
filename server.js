@@ -44,6 +44,7 @@ function initialState(players = Array(maxPlayers).fill(null)) {
     diceEffectsUntil: { large: 0, tiny: 0, bouncy: 0, turbo: 0, lucky: 0, soft: 0, double: 0 },
     diceDuration: TURN_TIMING.dice,
     rollFrames: null,
+    floorSounds: [],
     walkBlock: null,
     hits: [],
     nearMisses: [],
@@ -91,13 +92,13 @@ function publicState() {
     ready: player.ready,
     connected: online.has(player.token)
   }));
-  const { started, positions, turn, bonusPlayer, round, reversed, rolled, lastRoll, rollFrames, walkBlock, hits, nearMisses, recoveries, lastEvent, lastSurprise, history, log, winner, winnerName } = state;
+  const { started, positions, turn, bonusPlayer, round, reversed, rolled, lastRoll, rollFrames, floorSounds, walkBlock, hits, nearMisses, recoveries, lastEvent, lastSurprise, history, log, winner, winnerName } = state;
   const diceEffects = remainingDiceEffects();
   const diceScale = dieScale(diceEffects);
   const dicePose = resizeDicePose(state.dicePose, diceScale);
   const flattened = state.flattened.map(hitRound => hitRound !== null);
   const timing = { ...TURN_TIMING, dice: state.diceDuration, effect: state.effectDuration };
-  return { boardSize: BOARD_SIZE, started, players, positions, turn, bonusPlayer, round, reversed, rolled, lastRoll, dicePose, diceScale, diceEffects, rollFrames, walkBlock, hits, nearMisses, flattened, recoveries, lastEvent, lastSurprise, history, log, winner, winnerName, surprises: SURPRISE_CELLS, timing };
+  return { boardSize: BOARD_SIZE, started, players, positions, turn, bonusPlayer, round, reversed, rolled, lastRoll, dicePose, diceScale, diceEffects, rollFrames, floorSounds, walkBlock, hits, nearMisses, flattened, recoveries, lastEvent, lastSurprise, history, log, winner, winnerName, surprises: SURPRISE_CELLS, timing };
 }
 
 function startIfReady() {
@@ -153,6 +154,7 @@ function scheduleTurn(origin, landing, firstThrow, next) {
       state.round += 1;
       state.rolled = false;
       state.rollFrames = null;
+      state.floorSounds = [];
       state.walkBlock = null;
       state.nearMisses = [];
     }
@@ -311,6 +313,7 @@ io.on("connection", socket => {
     clearReconnectTimer(token);
     startIfReady();
     socket.emit("game:joined", { slot, state: publicState(), spectator: false });
+    if (previousSlot < 0 && !state.started) io.emit("game:lobby-join");
     broadcast();
   });
 
@@ -364,7 +367,7 @@ io.on("connection", socket => {
     const intended = clampCell(origin + stride * direction);
     const target = soft ? null : chooseThrowTarget(state.positions, slot, intended);
     const pawns = soft ? [] : pawnLocations(state.positions);
-    const { frames, hits, nearMisses } = rollDice(roll, state.dicePose, pawns, parseAim(aim), {
+    const { frames, floorSounds, hits, nearMisses } = rollDice(roll, state.dicePose, pawns, parseAim(aim), {
       target, scale: dieScale(diceEffects), bouncy: Boolean(bouncy), turbo: Boolean(turbo)
     });
     const crushed = hits.some(hit => hit.slot === slot);
@@ -375,6 +378,7 @@ io.on("connection", socket => {
     state.lastRoll = roll;
     state.diceDuration = turbo ? TURBO_DICE_TIME : TURN_TIMING.dice;
     state.rollFrames = frames;
+    state.floorSounds = floorSounds;
     state.dicePose = restingPose;
     state.walkBlock = walkBlock;
     state.hits = hits;

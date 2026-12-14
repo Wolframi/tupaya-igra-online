@@ -21,6 +21,41 @@ const token = crypto.randomUUID?.() ?? Array.from(
 ).join("");
 nameInput.value = "";
 
+const soundFiles = new Map(["lobby-join", "name-letter", "figure-change", "dice-impact"].map(name => [
+  name,
+  fetch(`/audio/${name}.mp3`).then(response => response.ok ? response.arrayBuffer() : null).catch(() => null)
+]));
+let audioContext;
+let sounds;
+
+function enableSound(event) {
+  if (!event.isTrusted || !window.AudioContext) return;
+  audioContext ??= new AudioContext();
+  if (audioContext.state !== "running") audioContext.resume().catch(() => {});
+  sounds ??= new Map(Array.from(soundFiles, ([name, file]) => [
+    name,
+    file.then(bytes => bytes && audioContext.decodeAudioData(bytes)).catch(() => null)
+  ]));
+}
+
+for (const event of ["pointerup", "keydown", "click"]) {
+  document.addEventListener(event, enableSound, { capture: true });
+}
+
+async function playSound(name, volume = 1, signal) {
+  if (!audioContext || document.hidden || signal?.aborted) return;
+  const requestedAt = performance.now();
+  const buffer = await sounds.get(name);
+  if (!buffer || audioContext.state !== "running" || document.hidden ||
+      signal?.aborted || performance.now() - requestedAt > 300) return;
+  const source = audioContext.createBufferSource();
+  const gain = audioContext.createGain();
+  source.buffer = buffer;
+  gain.gain.value = volume;
+  source.connect(gain).connect(audioContext.destination);
+  source.start();
+}
+
 function element(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -396,15 +431,19 @@ async function launchDice(playback, frames) {
   }
 }
 
-async function animateDice(playback, frames, useWebGL = true) {
+async function animateDice(playback, frames, floorSounds, useWebGL = true) {
   const duration = playback.timing.dice - playback.diceDelay;
   const scale = playback.diceScale;
-  if (!playback.motion) return pause(playback, duration);
-  if (playback.diceDelay) {
+  if (playback.motion && playback.diceDelay) {
     showBoardDie(frames[0], false, scale);
     await pause(playback, playback.diceDelay);
     if (turnPlayback !== playback) return;
   }
+
+  for (const { progress, volume } of floorSounds) {
+    pause(playback, duration * progress).then(() => playSound("dice-impact", volume, playback.controller.signal));
+  }
+  if (!playback.motion) return pause(playback, duration);
 
   boardDice.hidden = false;
   placeDice(frames.at(-1), scale);
@@ -887,7 +926,7 @@ async function playTurn(previous, snapshot) {
       sideRoll.hidden = true;
     }
     await Promise.all([
-      animateDice(playback, snapshot.rollFrames, useWebGL),
+      animateDice(playback, snapshot.rollFrames, snapshot.floorSounds ?? [], useWebGL),
       animateDiceReactions(playback, snapshot.rollFrames, snapshot.hits, snapshot.nearMisses ?? [])
     ]);
     if (turnPlayback !== playback) return;
@@ -1149,6 +1188,7 @@ socket.on("game:joined", info => {
   receiveState(info.state, false);
 });
 socket.on("game:state", snapshot => receiveState(snapshot, true));
+socket.on("game:lobby-join", () => playSound("lobby-join"));
 socket.on("game:error", message => {
   rollRequested = false;
   if (joinPending && slot < 0) registration = undefined;
@@ -1164,7 +1204,11 @@ byId("join-form").addEventListener("submit", event => {
   registration = { name, figure };
   join(name, figure);
 });
+nameInput.addEventListener("input", event => {
+  if (event.inputType === "insertText" && /\p{L}/u.test(event.data ?? "")) playSound("name-letter");
+});
 byId("figures").addEventListener("change", event => {
+  if (!state?.started) playSound("figure-change");
   if (!state?.players[slot]) {
     byId("join").disabled = !socket.connected || joinPending;
     return;
