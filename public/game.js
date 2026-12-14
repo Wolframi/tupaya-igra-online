@@ -21,7 +21,8 @@ const token = crypto.randomUUID?.() ?? Array.from(
 ).join("");
 nameInput.value = "";
 
-const soundLevels = { "lobby-join": .46, "name-letter": .40, "figure-change": .52, "dice-impact": 1 };
+const diceSounds = ["dice-impact", "dice-bounce", "dice-tap"];
+const soundLevels = { "lobby-join": .46, "name-letter": .40, "figure-change": .52, "dice-impact": 1, "dice-bounce": 1, "dice-tap": 1 };
 const audioDecoder = window.OfflineAudioContext ? new OfflineAudioContext(1, 1, 44100) : null;
 const sounds = new Map();
 if (audioDecoder) {
@@ -47,16 +48,23 @@ for (const event of ["pointerup", "keydown", "click"]) {
   document.addEventListener(event, enableSound, { capture: true });
 }
 
-async function playSound(name, { volume = 1, signal, at = performance.now(), rate = 1, maxDuration = Infinity } = {}) {
+async function playSound(name, { volume = 1, signal, at = performance.now(), maxDuration = Infinity } = {}) {
   if (!audioContext || document.hidden || signal?.aborted) return;
   const buffer = await sounds.get(name);
   if (audioContext.state !== "running") await audioResume;
   if (!buffer || audioContext.state !== "running" || document.hidden ||
       signal?.aborted || performance.now() - at > 300) return;
+  const output = audioContext.getOutputTimestamp?.();
+  const time = output?.performanceTime > 0
+    ? output.contextTime + (at - output.performanceTime) / 1000
+    : audioContext.currentTime + (at - performance.now()) / 1000;
+  const start = Math.max(audioContext.currentTime, time);
+  const end = time + maxDuration;
+  if (end <= start) return;
+
   const source = audioContext.createBufferSource();
   const gain = audioContext.createGain();
   source.buffer = buffer;
-  source.playbackRate.value = rate;
   const level = volume * soundLevels[name];
   gain.gain.value = level;
   source.connect(gain).connect(audioContext.destination);
@@ -66,15 +74,9 @@ async function playSound(name, { volume = 1, signal, at = performance.now(), rat
     source.onended = () => signal.removeEventListener("abort", stop);
   }
 
-  const output = audioContext.getOutputTimestamp?.();
-  const time = output?.performanceTime > 0
-    ? output.contextTime + (at - output.performanceTime) / 1000
-    : audioContext.currentTime + (at - performance.now()) / 1000;
-  const start = Math.max(audioContext.currentTime, time);
   source.start(start);
-  if (maxDuration < buffer.duration / rate) {
-    const end = start + maxDuration;
-    gain.gain.setValueAtTime(level, end - Math.min(.008, maxDuration / 2));
+  if (end < start + buffer.duration) {
+    gain.gain.setValueAtTime(level, end - Math.min(.008, (end - start) / 2));
     gain.gain.linearRampToValueAtTime(0, end);
     source.stop(end);
   }
@@ -455,15 +457,21 @@ async function launchDice(playback, frames) {
 }
 
 function playDiceSounds(playback, floorSounds, duration, startedAt) {
-  for (const [index, { progress, volume }] of floorSounds.entries()) {
-    const next = floorSounds[index + 1];
-    playSound("dice-impact", {
-      volume,
+  const impacts = [];
+  for (const { progress, volume } of floorSounds) {
+    const time = duration * progress;
+    // Contacts a few frames apart can come from the same landing.
+    if (impacts.length && time - impacts.at(-1).time < 40) continue;
+    impacts.push({ time, volume });
+    if (impacts.length === diceSounds.length) break;
+  }
+  for (const [index, { time, volume }] of impacts.entries()) {
+    const next = impacts[index + 1];
+    playSound(diceSounds[index], {
+      volume: Math.sqrt(volume),
       signal: playback.controller.signal,
-      at: startedAt + duration * progress,
-      rate: .9 + .2 * volume + (index % 3 - 1) * .03,
-      // Fade a tap into the next landing instead of layering both samples.
-      maxDuration: next ? duration * (next.progress - progress) / 1000 : Infinity
+      at: startedAt + time,
+      maxDuration: next ? (next.time - time) / 1000 : Infinity
     });
   }
 }
