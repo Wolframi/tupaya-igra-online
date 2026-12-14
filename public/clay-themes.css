@@ -2,6 +2,7 @@
   --page-art: url("clay-page-sand.webp");
   --button-art: url("clay-button-teal.webp");
   --title-art: url("clay-title-sand.webp");
+  --title-edge-6: 71.06% 0%, 70.87% 24%, 70.67% 45%, 70.58% 59%, 70.58% 87%, 70.67% 100%;
   --paper: #f0dfc5;
   --surface: #fff3df;
   --input: #f2e2c8;
@@ -25,6 +26,7 @@
   --page-art: url("clay-page-cocoa.webp");
   --button-art: url("clay-button-honey.webp");
   --title-art: url("clay-title-cocoa.webp");
+  --title-edge-6: 70.38% 0%, 70.19% 18%, 70.1% 35%, 70% 58%, 70% 89%, 70.19% 100%;
   --paper: #241a15;
   --surface: #39291f;
   --input: #2f221b;
@@ -90,12 +92,100 @@
   }
 
   & .page-title {
+    --title-edge-1: 11.73% 0%, 11.73% 32%, 11.44% 50%, 10.58% 66%, 10.29% 100%;
+    --title-edge-2: 22.5% 0%, 22.21% 28%, 22.02% 48%, 21.73% 62%, 21.44% 78%, 20.87% 100%;
+    --title-edge-3: 33.75% 0%, 33.85% 46%, 33.65% 58%, 33.56% 75%, 33.17% 88%, 32.79% 100%;
+    --title-edge-4: 43.37% 0%, 43.46% 24%, 43.75% 40%, 44.23% 52%, 44.71% 62%, 45.38% 69%, 45.1% 77%, 44.9% 88%, 44.81% 100%;
+    --title-edge-5: 56.92% 0%, 56.92% 100%;
+    --title-edge-7: 79.13% 0%, 79.04% 20%, 78.85% 30%, 78.37% 37%, 77.98% 65%, 78.17% 89%, 78.56% 100%;
+    --title-edge-8: 88.65% 0%, 89.33% 22%, 89.62% 31%, 89.42% 38%, 88.85% 50%, 88.08% 57%, 87.31% 64%, 86.83% 70%, 86.35% 89%, 86.92% 100%;
     flex: 0 1 400px;
     aspect-ratio: 6.5;
-    color: transparent;
-    background: var(--title-art) left center / contain no-repeat;
     filter: drop-shadow(0 2px 2px var(--shadow));
   }
+
+  /* The shared edges follow the gaps between letters in the 1040px artwork. */
+  & .title-letter:nth-of-type(1) {
+    --from: 0; --to: 121;
+    --right-edge: var(--title-edge-1);
+  }
+
+  & .title-letter:nth-of-type(2) {
+    --from: 121; --to: 231;
+    --left-edge: var(--title-edge-1);
+    --right-edge: var(--title-edge-2);
+  }
+
+  & .title-letter:nth-of-type(3) {
+    --from: 231; --to: 345;
+    --left-edge: var(--title-edge-2);
+    --right-edge: var(--title-edge-3);
+  }
+
+  & .title-letter:nth-of-type(4) {
+    --from: 345; --to: 461;
+    --left-edge: var(--title-edge-3);
+    --right-edge: var(--title-edge-4);
+  }
+
+  & .title-letter:nth-of-type(5) {
+    --from: 461; --to: 585;
+    --left-edge: var(--title-edge-4);
+    --right-edge: var(--title-edge-5);
+  }
+
+  & .title-letter:nth-of-type(6) {
+    --from: 598; --to: 732;
+    --left-edge: var(--title-edge-5);
+    --right-edge: var(--title-edge-6);
+  }
+
+  & .title-letter:nth-of-type(7) {
+    --from: 732; --to: 820;
+    --left-edge: var(--title-edge-6);
+    --right-edge: var(--title-edge-7);
+  }
+
+  & .title-letter:nth-of-type(8) {
+    --from: 820; --to: 924;
+    --left-edge: var(--title-edge-7);
+    --right-edge: var(--title-edge-8);
+  }
+
+  & .title-letter:nth-of-type(9) {
+    --from: 924; --to: 1040;
+    --left-edge: var(--title-edge-8);
+  }
+
+  & .title-letter {
+    --slice-width: calc(var(--to) - var(--from));
+    position: relative;
+    flex-basis: calc(var(--slice-width) * 100% / 1040);
+    min-width: 0;
+    color: transparent;
+    font-size: 0;
+    pointer-events: none;
+    transform-origin: 50% 70%;
+  }
+
+  & .title-letter-art {
+    position: absolute;
+    inset-block: 0;
+    left: calc(-1 * var(--from) * 100% / var(--slice-width));
+    width: calc(1040 * 100% / var(--slice-width));
+    clip-path: polygon(var(--left-edge, 0 0, 0 100%), 100% 100%, 100% 0);
+  }
+
+  & .title-letter-art::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: var(--title-art) center / 100% 100% no-repeat;
+    clip-path: polygon(var(--right-edge, 100% 0, 100% 100%), 0 100%, 0 0);
+    pointer-events: auto;
+  }
+
+  & .title-gap { flex-basis: calc(13 * 100% / 1040); }
 
   & .match-actions,
   & .player,
@@ -176,10 +266,16 @@
     }
 
     & .page-title {
-      color: CanvasText;
-      background: none;
       filter: none;
     }
+
+    & .title-letter {
+      color: CanvasText;
+      font-size: clamp(12px, 3.5vw, 32px);
+      pointer-events: auto;
+    }
+
+    & .title-letter-art { display: none; }
 
     & :is(.button.primary, .restart) {
       border: 1px solid ButtonText;

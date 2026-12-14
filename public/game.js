@@ -22,7 +22,16 @@ const token = crypto.randomUUID?.() ?? Array.from(
 nameInput.value = "";
 
 const diceSounds = ["dice-impact", "dice-bounce", "dice-tap"];
-const soundLevels = { "lobby-join": .46, "name-letter": .40, "figure-change": .52, "dice-impact": 1, "dice-bounce": 1, "dice-tap": 1 };
+const soundLevels = {
+  "lobby-join": .46,
+  "name-letter": .40,
+  "figure-change": .52,
+  "button-click": .65,
+  "pawn-crushed": .72,
+  "dice-impact": 1,
+  "dice-bounce": 1,
+  "dice-tap": 1
+};
 const audioDecoder = window.OfflineAudioContext ? new OfflineAudioContext(1, 1, 44100) : null;
 const sounds = new Map();
 if (audioDecoder) {
@@ -887,6 +896,7 @@ async function reactToDie(playback, rollFrames, { slot, progress, warningProgres
 
   if (lead) await pause(playback, lead);
   if (turnPlayback !== playback) return;
+  if (!playback.flattened[slot]) playSound("pawn-crushed", { signal: playback.controller.signal });
   playback.flattened[slot] = true;
   if (boardPieces[slot]) setPieceFlattened(boardPieces[slot], true);
 }
@@ -1242,6 +1252,28 @@ socket.on("game:error", message => {
   render();
   notify(message);
 });
+const site = document.querySelector(".site");
+for (const type of ["contextmenu", "dragstart"]) {
+  site.addEventListener(type, event => {
+    if (!event.target.closest('input:not([type="radio"]), textarea')) event.preventDefault();
+  });
+}
+site.addEventListener("click", event => {
+  const control = event.target.closest("button:enabled, summary[role=button]");
+  if (control && !control.matches(".die-trigger")) playSound("button-click");
+}, { capture: true });
+
+byId("page-title").addEventListener("click", event => {
+  const letter = event.target.closest(".title-letter");
+  if (!letter || reduction.matches || typeof letter.animate !== "function") return;
+  for (const animation of letter.getAnimations()) animation.cancel();
+  letter.animate({
+    rotate: ["0deg", "-4deg", "3deg", "-1deg", "0deg"],
+    translate: ["0 0", "0 -2px", "0 -1px", "0 0", "0 0"],
+    zIndex: [2, 2]
+  }, { duration: 360, easing: "ease-in-out" });
+});
+
 byId("join-form").addEventListener("submit", event => {
   event.preventDefault();
   if (byId("join").disabled || state?.players[slot]) return;
@@ -1286,6 +1318,7 @@ byId("ready").addEventListener("click", () => {
 });
 function requestRoll(trigger, aim = null) {
   if (trigger.disabled || rollRequested || turnPlayback || !socket.connected) return;
+  playSound("button-click");
   rollRequested = true;
   render();
   socket.emit("game:roll", aim);
@@ -1332,15 +1365,17 @@ boardRoll.addEventListener("pointerdown", beginDiceAim);
 boardRoll.addEventListener("pointerup", releaseDiceAim);
 boardRoll.addEventListener("pointercancel", cancelDicePointer);
 boardRoll.addEventListener("lostpointercapture", cancelDicePointer);
-boardRoll.addEventListener("contextmenu", event => {
-  if (diceGesture) event.preventDefault();
-});
 boardRoll.addEventListener("click", event => {
   if (event.detail === 0 && !event.pointerType) requestRoll(boardRoll);
 });
 window.addEventListener("blur", clearDiceAim);
+const restartDialog = byId("restart-dialog");
 byId("restart").addEventListener("click", () => {
-  if (confirm("Вернуть всех игроков в комнату подготовки?")) socket.emit("game:restart");
+  restartDialog.returnValue = "";
+  restartDialog.showModal();
+});
+restartDialog.addEventListener("close", () => {
+  if (restartDialog.returnValue === "restart") socket.emit("game:restart");
 });
 
 document.addEventListener("visibilitychange", () => {

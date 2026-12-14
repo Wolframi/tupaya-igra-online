@@ -25,7 +25,18 @@
 <body>
   <div class="site shell">
     <header class="topbar">
-      <h1 class="page-title">Тупая игра</h1>
+      <h1 class="page-title" id="page-title" aria-label="Тупая игра">
+        <button class="title-letter" type="button">Т<span class="title-letter-art" aria-hidden="true"></span></button>
+        <button class="title-letter" type="button">У<span class="title-letter-art" aria-hidden="true"></span></button>
+        <button class="title-letter" type="button">П<span class="title-letter-art" aria-hidden="true"></span></button>
+        <button class="title-letter" type="button">А<span class="title-letter-art" aria-hidden="true"></span></button>
+        <button class="title-letter" type="button">Я<span class="title-letter-art" aria-hidden="true"></span></button>
+        <span class="title-gap" aria-hidden="true"></span>
+        <button class="title-letter" type="button">И<span class="title-letter-art" aria-hidden="true"></span></button>
+        <button class="title-letter" type="button">Г<span class="title-letter-art" aria-hidden="true"></span></button>
+        <button class="title-letter" type="button">Р<span class="title-letter-art" aria-hidden="true"></span></button>
+        <button class="title-letter" type="button">А<span class="title-letter-art" aria-hidden="true"></span></button>
+      </h1>
       <div class="topbar-tools">
         <span id="connection" class="connection" role="status">Подключаемся…</span>
         <details class="theme-picker" id="theme">
@@ -154,6 +165,14 @@
       </div>
 
     </main>
+    <dialog class="card restart-dialog" id="restart-dialog" aria-labelledby="restart-title">
+      <h2 id="restart-title">Начать заново?</h2>
+      <p class="caption">Все игроки вернутся в комнату подготовки.</p>
+      <form method="dialog">
+        <button class="button" value="cancel" autofocus>Отмена</button>
+        <button class="button primary" value="restart">Начать заново</button>
+      </form>
+    </dialog>
   </div>
   <div class="toast" id="toast" role="status" hidden></div>
 </body>
