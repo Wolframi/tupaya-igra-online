@@ -200,6 +200,19 @@ function blockedStep(slot, from, to, occupied, direct = false) {
     : null;
 }
 
+function resolveMove(slot, from, to, occupied, puddles, direct = false) {
+  const block = blockedStep(slot, from, to, occupied, direct);
+  const end = block?.from ?? to;
+  const direction = Math.sign(end - from);
+  let slip = null;
+  for (const { cell, owner } of puddles) {
+    if (owner === slot || (cell - from) * direction <= 0 ||
+        (end - cell) * direction < 0 || (direct && cell !== end)) continue;
+    if (slip === null || (cell - slip) * direction < 0) slip = cell;
+  }
+  return slip === null ? { to: end, block, slip } : { to: slip, block: null, slip };
+}
+
 function nextOccupiedSlot(positions, slot) {
   for (let offset = 1; offset <= positions.length; offset++) {
     const candidate = (slot + offset) % positions.length;
@@ -232,7 +245,7 @@ function shuffleSurprises(random = Math.random) {
 }
 
 function applySurprise(positions, slot, origin, reversed = false, occupied = null, surprises = SURPRISES,
-  { canReverse = true, canRepeat = true } = {}) {
+  { canReverse = true, canRepeat = true, puddles = [] } = {}) {
   const cell = positions[slot];
   const goal = reversed ? 0 : FINISH;
   const start = reversed ? FINISH : 0;
@@ -267,18 +280,18 @@ function applySurprise(positions, slot, origin, reversed = false, occupied = nul
     : cell === start ? "Старт заряжает кубик. Следующий бросок будет турбоброском!" : surprise.description;
   const direct = Boolean(surprise.rowStep);
   const blocks = [];
-  const moves = positions.flatMap((to, slot) => {
+  const slips = [];
+  const moves = positions.flatMap((destination, slot) => {
     const from = before[slot];
-    const block = blockedStep(slot, from, to, occupied, direct);
-    if (block) {
-      blocks.push(block);
-      to = positions[slot] = block.from;
-    }
+    const { to, block, slip } = resolveMove(slot, from, destination, occupied, puddles, direct);
+    positions[slot] = to;
+    if (block) blocks.push(block);
+    if (slip !== null) slips.push({ slot, cell: slip });
     return to === from ? [] : [{ slot, from, to, direct }];
   });
-  return { cell, name, description, positions: positions.slice(), moves, blocks, reverseRoute, diceEffect, diceTurns, extraThrow, finish: cell === goal };
+  return { cell, name, description, positions: positions.slice(), moves, blocks, slips, reverseRoute, diceEffect, diceTurns, extraThrow, finish: cell === goal };
 }
 
 const surpriseGuide = [{ cell: 0, ...START_SURPRISE }, ...SURPRISES, { cell: FINISH, ...FINISH_SURPRISE }]
   .map(({ cell, name, description, reverseRoute }) => ({ cell, name, description, reverseRoute }));
-module.exports = { BOARD_SIZE, FINISH, DICE_EFFECT_TURNS, START_SURPRISE, clampCell, cellCenter, pawnLocations, chooseThrowTarget, dieCell, blockedStep, nextOccupiedSlot, turnAfterThrow, applySurprise, shuffleSurprises, surpriseGuide };
+module.exports = { BOARD_SIZE, FINISH, DICE_EFFECT_TURNS, START_SURPRISE, clampCell, cellCenter, pawnLocations, chooseThrowTarget, dieCell, blockedStep, resolveMove, nextOccupiedSlot, turnAfterThrow, applySurprise, shuffleSurprises, surpriseGuide };

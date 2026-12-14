@@ -712,10 +712,15 @@ function pause(playback, duration) {
   });
 }
 
-function animatePawns(playback, target, duration, { directSlot = null, diePose = null } = {}) {
+async function animatePawns(playback, target, duration, { directSlot = null, diePose = null, slips = [] } = {}) {
   const layer = byId("moving-pieces");
   const bounds = layer.getBoundingClientRect();
-  if (!playback.motion || !bounds.width || !bounds.height) return pause(playback, duration);
+  if (!playback.motion || !bounds.width || !bounds.height) {
+    await pause(playback, duration);
+    if (turnPlayback !== playback || !slips.length) return;
+    playback.positions = target;
+    return Promise.all(slips.map(slip => animateSlip(playback, slip)));
+  }
   const dieCenter = diePose && restingDiePoint(diePose);
   const diePoint = dieCenter && {
     x: (dieCenter.x - bounds.left) * 100 / bounds.width,
@@ -739,7 +744,7 @@ function animatePawns(playback, target, duration, { directSlot = null, diePose =
   playback.moving = new Set(moving);
   render();
 
-  return Promise.all(moving.map(index => {
+  await Promise.all(moving.map(async index => {
     const piece = createPiece(playback.players, index);
     piece.classList.toggle("is-crushed", playback.flattened[index]);
     layer.append(piece);
@@ -773,10 +778,11 @@ function animatePawns(playback, target, duration, { directSlot = null, diePose =
     if (sprites && !playback.flattened[index]) {
       animations.push(playFrames(playback, piece.firstElementChild, sprites, { duration: moveDuration, delay }));
     }
-    return Promise.all(animations);
-  })).then(() => {
-    if (turnPlayback === playback) layer.replaceChildren();
-  });
+    await Promise.all(animations);
+    const slip = slips.find(entry => entry.slot === index);
+    if (slip && turnPlayback === playback) await animateSlip(playback, slip, piece.firstElementChild);
+  }));
+  if (turnPlayback === playback) layer.replaceChildren();
 }
 
 function tryMovingDie(playback, piece, { from, cell }, pose) {
@@ -982,7 +988,8 @@ async function playSurprise(playback, snapshot, event) {
   const directSlot = event.moves.find(move => move.direct)?.slot;
   await animatePawns(playback, snapshot.positions, playback.timing.effect, {
     directSlot,
-    diePose: playback.diceEffects?.soft ? null : snapshot.dicePose
+    diePose: playback.diceEffects?.soft ? null : snapshot.dicePose,
+    slips: snapshot.slips
   });
   if (turnPlayback !== playback || !event.blocks?.length) return;
   playback.positions = snapshot.positions;
@@ -990,13 +997,10 @@ async function playSurprise(playback, snapshot, event) {
   await animateBlocked(playback, event.blocks, snapshot.dicePose);
 }
 
-function animateSlip(playback, { slip, positions }) {
+function animateSlip(playback, slip, sprite) {
   playback.phase = "slip";
-  playback.slip = slip;
-  playback.positions = positions;
-  playback.moving.clear();
+  playback.slips.push(slip);
   render();
-  const sprite = boardPieces[slip.slot]?.firstElementChild;
   const duration = playback.timing.slip;
   if (!playback.motion || !sprite) return pause(playback, duration);
   return playFrames(playback, sprite, [
@@ -1029,6 +1033,7 @@ async function playTurn(previous, snapshot) {
     controller: new AbortController(),
     motion: !reduction.matches && typeof die.animate === "function",
     moving: new Set(),
+    slips: [],
     flattened: previous.flattened.slice(),
     impactSummary: snapshot.history[0].impact,
     crushed: snapshot.hits.some(hit => hit.slot === active),
@@ -1073,7 +1078,10 @@ async function playTurn(previous, snapshot) {
     playback.phase = "walk";
     render();
     const walkDuration = Math.abs(landing[active] - playback.positions[active]) * playback.timing.step;
-    await animatePawns(playback, landing, walkDuration, { diePose: playback.diceEffects?.soft ? null : restingPose });
+    await animatePawns(playback, landing, walkDuration, {
+      diePose: playback.diceEffects?.soft ? null : restingPose,
+      slips: event ? [] : snapshot.slips
+    });
     if (turnPlayback !== playback) return;
     playback.positions = landing;
     playback.moving.clear();
@@ -1082,7 +1090,6 @@ async function playTurn(previous, snapshot) {
     } else if (event) {
       await playSurprise(playback, snapshot, event);
     }
-    if (turnPlayback === playback && snapshot.slip) await animateSlip(playback, snapshot);
   } finally {
     if (turnPlayback === playback) {
       turnPlayback = null;
@@ -1134,7 +1141,7 @@ function turnMessage(visible) {
     case "walk": return `Выпало ${result}. Фишка игрока ${name} идёт на клетку ${landing}.`;
     case "surprise": return `${name} останавливается на клетке ${event.cell}.`;
     case "effect": return `Фишки идут к новым клеткам после сюрприза на клетке ${event.cell}.`;
-    case "slip": return turnPlayback.slip.message;
+    case "slip": return turnPlayback.slips.map(slip => slip.message).join(" ");
     case "blocked": return turnPlayback.blocks.map(({ slot, cell }) =>
       `Кубик перекрыл игроку ${turnPlayback.players[slot].name} путь на клетку ${cell}.`
     ).join(" ");
