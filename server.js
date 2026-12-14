@@ -14,7 +14,7 @@ const server = http.createServer(app);
 const io = new Server(server);
 const PORT = Number(process.env.PORT || 5000);
 const HISTORY_LIMIT = 6;
-const AUTO_ROLL_DELAY = 3600;
+const OPENING_ROLL_DELAY = 3600;
 const TURN_TIMING = { launch: 440, dice: 1900, result: 950, recovery: 540, step: 320, face: 160, block: 920, surprise: 1000, slip: 720, resize: 520, handoff: 400 };
 const TURBO_DICE_TIME = 1150;
 const LARGE_DIE_SCALE = 1.55;
@@ -117,7 +117,7 @@ function startIfReady() {
   const { name, description, diceEffect, diceTurns } = START_SURPRISE;
   state.diceEffectsUntil[diceEffect] = diceTurns;
   state.lastSurprise = { cell: 0, name, description, moves: [] };
-  scheduleRoll();
+  scheduleOpeningRoll();
 }
 
 function broadcast() {
@@ -130,18 +130,18 @@ function clearTurnTimer() {
   state.rollAt = null;
 }
 
-function scheduleRoll() {
-  if (turnTimer || !state.started || state.rolled || state.winner !== null) return;
+function scheduleOpeningRoll() {
+  if (turnTimer || !state.started || state.rolled || state.dicePose || state.winner !== null) return;
   const slot = state.turn;
   const player = state.players[slot];
   if (!player || !onlinePlayers().has(player.token)) return;
 
-  state.rollAt = Date.now() + AUTO_ROLL_DELAY;
+  state.rollAt = Date.now() + OPENING_ROLL_DELAY;
   turnTimer = setTimeout(() => {
     clearTurnTimer();
     if (!onlinePlayers().has(player.token)) return broadcast();
     rollTurn(slot);
-  }, AUTO_ROLL_DELAY);
+  }, OPENING_ROLL_DELAY);
 }
 
 function scheduleTurn(origin, landing, firstThrow, next) {
@@ -180,7 +180,6 @@ function scheduleTurn(origin, landing, firstThrow, next) {
       state.walkBlock = null;
       state.nearMisses = [];
       state.slips = [];
-      scheduleRoll();
     }
     broadcast();
   }
@@ -225,7 +224,7 @@ function releasePlayer(token) {
   } else if (state.started && state.turn === slot && !state.rolled) {
     clearTurnTimer();
     state.turn = turnAfterThrow(slot, [], state.positions, state.skipped);
-    scheduleRoll();
+    scheduleOpeningRoll();
   }
   startIfReady();
   broadcast();
@@ -246,6 +245,14 @@ function getPlayer(socket) {
 
 function cleanName(name) {
   return typeof name === "string" ? name.trim().slice(0, 18) || "Игрок" : "Игрок";
+}
+
+function parseAim(payload) {
+  const { x, z, power } = payload ?? {};
+  if (![x, z, power].every(Number.isFinite)) return null;
+  const length = Math.hypot(x, z);
+  if (length < .5 || length > 1.5) return null;
+  return { x: x / length, z: z / length, power: Math.max(0, Math.min(1, power)) };
 }
 
 function rememberTurn(slot, roll, stride, origin, landing, blocks) {
@@ -280,7 +287,7 @@ function impactMessage(slot, hits) {
   }).join(" ");
 }
 
-function rollTurn(slot) {
+function rollTurn(slot, aim = null) {
   const origin = state.positions[slot];
   const diceEffects = remainingDiceEffects();
   const { lucky, bouncy, turbo, soft, double } = diceEffects;
@@ -291,7 +298,7 @@ function rollTurn(slot) {
   const intended = clampCell(origin + stride * direction);
   const target = soft ? null : chooseThrowTarget(state.positions, slot, intended);
   const pawns = soft ? [] : pawnLocations(state.positions);
-  const { frames, floorSounds, hits, nearMisses } = rollDice(roll, state.dicePose, pawns, null, {
+  const { frames, floorSounds, hits, nearMisses } = rollDice(roll, state.dicePose, pawns, aim, {
     target, scale: dieScale(diceEffects), bouncy: Boolean(bouncy), turbo: Boolean(turbo)
   });
   const crushed = hits.some(hit => hit.slot === slot);
@@ -414,7 +421,7 @@ io.on("connection", socket => {
     }
     clearReconnectTimer(token);
     startIfReady();
-    scheduleRoll();
+    scheduleOpeningRoll();
     socket.emit("game:joined", { slot, state: publicState(), spectator: false });
     if (previousSlot < 0 && !state.started) io.emit("game:lobby-join");
     broadcast();
@@ -469,6 +476,17 @@ io.on("connection", socket => {
     state.log = `${state.players[slot].name} выливает воду на клетке ${state.positions[slot]}.`;
     broadcast();
     reply();
+  });
+
+  socket.on("game:roll", aim => {
+    const slot = getPlayer(socket);
+    if (slot < 0) return fail(socket, "Сначала подключитесь к игре.");
+    if (!state.started) return fail(socket, "Дождитесь, пока все игроки подтвердят готовность.");
+    if (state.winner !== null) return fail(socket, "Партия закончилась. Начните заново.");
+    if (slot !== state.turn) return fail(socket, "Сейчас ход другого игрока.");
+    if (state.rolled) return fail(socket, "Кубик уже брошен. Дождитесь следующего хода.");
+    if (!state.dicePose) return fail(socket, "Первый бросок начнётся автоматически.");
+    rollTurn(slot, parseAim(aim));
   });
 
   socket.on("game:restart", () => {

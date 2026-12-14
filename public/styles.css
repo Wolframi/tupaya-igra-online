@@ -163,9 +163,9 @@ button, input, select, textarea, summary, a { -webkit-tap-highlight-color: trans
 .side { grid-area: side; display: grid; gap: 16px; min-width: 0; }
 .card { min-width: 0; padding: 20px; border: 1px solid var(--line); border-radius: 24px 26px 22px 25px; background: var(--surface); box-shadow: 0 5px 15px var(--shadow); overflow-wrap: anywhere; }
 .board-card { grid-area: board; padding: 20px; }
-.inventory { display: flex; flex-wrap: wrap; justify-content: end; gap: 7px; }
+.inventory { display: flex; flex-wrap: wrap; justify-content: center; gap: 7px; margin-top: 9px; }
 .inventory-slot {
-  width: 44px;
+  width: clamp(52px, 8vw, 64px);
   aspect-ratio: 1;
   padding: 0;
   border: 0;
@@ -186,16 +186,12 @@ button, input, select, textarea, summary, a { -webkit-tap-highlight-color: trans
 .board-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 12px; }
 .turn-controls {
   grid-column: 1 / -1;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
   min-height: 48px;
   margin-top: 5px;
 }
 .turn-controls p { margin: 0; }
 #turn-label { font-weight: 850; }
-#roll-countdown { font-variant-numeric: tabular-nums; }
+#roll-prompt { font-variant-numeric: tabular-nums; }
 .section-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
 h2 { margin: 0; font-size: 24px; line-height: 1.12; }
 .caption { color: var(--muted); margin: 7px 0 0; font-size: 13px; overflow-wrap: anywhere; }
@@ -323,7 +319,6 @@ h2 { margin: 0; font-size: 24px; line-height: 1.12; }
   clip-path: var(--clay-outline, inset(8.33% round 6%));
   background: var(--clay-tint);
 }
-.board[data-board-size="10"] .stop.surprise .stop-number { text-shadow: 0 1px #fff3; }
 @media (prefers-reduced-motion: no-preference) {
   .stop.route-flipped .stop-face { animation: route-flash 1s ease-out; }
   .stop.victory .finish-confetti::before,
@@ -362,18 +357,15 @@ h2 { margin: 0; font-size: 24px; line-height: 1.12; }
 }
 .stop-number, .stop-label { position: absolute; z-index: 3; pointer-events: none; }
 .stop-number {
-  top: 9%;
-  left: 9%;
-  max-inline-size: 84%;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-size: clamp(12px, calc(48cqi / var(--board-size)), 32px);
+  font-weight: 1000;
+  font-variant-numeric: tabular-nums;
   line-height: 1;
   color: var(--tile-ink);
   text-shadow: 0 1px #fff4;
-}
-.stop.surprise .stop-number {
-  top: 6%;
-  left: 7%;
-  font-size: min(max(8px, .65em), calc(45cqi / var(--board-size)));
-  text-shadow: 0 1px #39223388;
 }
 .stop-label {
   bottom: 3%;
@@ -637,17 +629,42 @@ fieldset { margin: 1px 0 4px; padding: 0; border: 0; min-width: 0; }
 .die-four { --face-position: 60%; transform: rotateY(-90deg) translateZ(var(--die-depth)); }
 .die-five { --face-position: 80%; transform: rotateX(-90deg) translateZ(var(--die-depth)); }
 .die-six { --face-position: 100%; transform: rotateY(180deg) translateZ(var(--die-depth)); }
+.board-roll {
+  position: absolute;
+  left: var(--die-x, 50%);
+  top: var(--die-y, 50%);
+  width: max(44px, calc(var(--die-size) * 1.65));
+  aspect-ratio: 1;
+  padding: 0;
+  border: 0;
+  border-radius: 14px;
+  background: transparent;
+  transform: translate(-50%, -50%);
+}
+.board-roll:enabled {
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  cursor: grab;
+}
+.board-roll.is-aiming { cursor: grabbing; }
+
 @media (any-pointer: fine) and (forced-colors: none) {
   :root {
     --cursor-arrow: url("cursors/teal-arrow.png") 2 2, default;
     --cursor-point: url("cursors/teal-point.png") 13 2, pointer;
     --cursor-text: url("cursors/teal-text.png") 16 16, text;
+    --cursor-grab: url("cursors/teal-grab.png") 16 16, grab;
+    --cursor-grabbing: url("cursors/teal-grabbing.png") 16 16, grabbing;
   }
 
   :root[data-theme="night"] {
     --cursor-arrow: url("cursors/honey-arrow.png") 2 2, default;
     --cursor-point: url("cursors/honey-point.png") 13 2, pointer;
     --cursor-text: url("cursors/honey-text.png") 16 16, text;
+    --cursor-grab: url("cursors/honey-grab.png") 16 16, grab;
+    --cursor-grabbing: url("cursors/honey-grabbing.png") 16 16, grabbing;
   }
 
   :root, :is(button, input, textarea):disabled, .figure-option:has(input:disabled) {
@@ -662,6 +679,10 @@ fieldset { margin: 1px 0 4px; padding: 0; border: 0; min-width: 0; }
     cursor: var(--cursor-text);
   }
 
+  .board-roll:enabled { cursor: var(--cursor-grab); }
+  :root:has(.board-roll:enabled.is-aiming) {
+    &, & * { cursor: var(--cursor-grabbing); }
+  }
 }
 
 @property --die-neon {

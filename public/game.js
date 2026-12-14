@@ -142,7 +142,7 @@ function createBoard(size) {
     const band = Math.floor(cell / size);
     const column = columnOf(cell, size);
     const row = size - band;
-    const stop = element("li", "stop surprise");
+    const stop = element("li", "stop");
     stop.style.gridArea = row + " / " + (column + 1);
     stop.dataset.cell = cell;
     if ((row + column) % 2 === 0) stop.classList.add("alternate-tile");
@@ -276,6 +276,7 @@ const diceLaunch = byId("dice-launch");
 const launchSurface = diceLaunch.querySelector(".launch-die-surface");
 const launchDie = launchSurface.querySelector(".die");
 launchDie.append(...Array.from(die.children, face => face.cloneNode()));
+const boardRoll = byId("board-roll");
 const boardDice = byId("board-dice");
 const diceStage = byId("dice-stage");
 const dieShadow = byId("die-shadow");
@@ -289,6 +290,8 @@ let diceResize;
 let lastHistory;
 let rollDeadline = 0;
 let countdownTimer;
+let rollRequested = false;
+let diceGesture;
 let turnPlayback = null;
 let presentedState;
 
@@ -356,6 +359,8 @@ function diceTurn([, , , x, y, z, w]) {
 function placeDice(pose, scale) {
   const [x, y] = diceOffset(pose);
   boardDice.style.setProperty("--dice-scale", scale);
+  boardDice.style.setProperty("--die-x", `${50 + x * 100}%`);
+  boardDice.style.setProperty("--die-y", `${50 + y * 100}%`);
   diceStage.style.transform = `${diceTravel([x, y])} scale(${diceAirScale(pose, scale)})`;
   die.style.transform = diceTurn(pose);
 }
@@ -1149,6 +1154,7 @@ function receiveState(snapshot, mayAnimate) {
   const departed = previous?.players.some((player, index) => player && !snapshot.players[index]);
   if (turnPlayback && (reset || newRoll || departed)) cancelPlayback();
   if (layoutChanged || (previous?.started && !snapshot.started)) pawnHeadings.fill(0);
+  if (snapshot.rolled || reset || !snapshot.started) rollRequested = false;
   if (mayAnimate && newRoll && !document.hidden) {
     presentedState = previous;
     playTurn(previous, snapshot).catch(console.error);
@@ -1198,15 +1204,20 @@ function renderTurnResult(visible) {
   setText("item-notice", visible?.log ?? "");
 }
 
-function renderCountdown() {
+function renderRollPrompt() {
   clearTimeout(countdownTimer);
-  const label = byId("roll-countdown");
-  label.hidden = !rollDeadline || !socket.connected || Boolean(turnPlayback);
-  if (label.hidden) return;
+  const prompt = byId("roll-prompt");
+  const opening = rollDeadline && socket.connected && !turnPlayback;
+  prompt.hidden = !opening && boardRoll.disabled && !rollRequested;
+  if (prompt.hidden) return;
+  if (!opening) {
+    setText("roll-prompt", rollRequested ? "Готовим бросок…" : "Нажмите на кубик или оттяните и отпустите его.");
+    return;
+  }
   const remaining = rollDeadline - performance.now();
   const seconds = Math.ceil(remaining / 1000);
-  setText("roll-countdown", seconds > 0 ? `Автобросок через ${seconds} с` : "Кубик готовится к броску…");
-  if (seconds > 0) countdownTimer = setTimeout(renderCountdown, remaining - (seconds - 1) * 1000 + 15);
+  setText("roll-prompt", seconds > 0 ? `Первый бросок через ${seconds} с` : "Кубик готовится к броску…");
+  if (seconds > 0) countdownTimer = setTimeout(renderRollPrompt, remaining - (seconds - 1) * 1000 + 15);
 }
 
 function setText(id, value) {
@@ -1266,7 +1277,7 @@ function renderInventory(player, visible, canUse) {
 function render() {
   if (!turnPlayback) presentedState = state;
   const visible = presentedState;
-  const busy = Boolean(turnPlayback);
+  const busy = rollRequested || Boolean(turnPlayback);
   const players = visible?.players ?? initialPlayers;
   const positions = turnPlayback?.positions ?? visible?.positions ?? initialPlayers;
   const reversed = turnPlayback?.reversed ?? Boolean(visible?.reversed);
@@ -1276,7 +1287,8 @@ function render() {
   const isPlayer = Boolean(players[slot]);
   const yourTurn = isPlayer && current === slot;
   const extraThrow = started && !visible.rolled && current === visible.bonusPlayer;
-  const canUseItem = yourTurn && socket.connected && Boolean(visible?.rollAt) && !busy && !itemPending;
+  const canUseItem = yourTurn && socket.connected && started && winner === null && !visible.rolled && !busy && !itemPending;
+  const canRoll = canUseItem && Boolean(visible.dicePose);
   const launching = turnPlayback?.phase === "launch";
 
   renderLobby(state?.players ?? initialPlayers, Boolean(state?.started));
@@ -1302,16 +1314,17 @@ function render() {
         ? `Ждём подключения игрока ${players[current].name}`
         : players[current] ? "Ходит " + players[current].name : "Завершаем ход…")
         : "Ждём готовности игроков");
-  renderCountdown();
-
   renderBoard(players, positions, turnPlayback ? turnPlayback.event : visible?.lastEvent, turnPlayback?.moving, turnPlayback?.flattened ?? visible?.flattened, reversed, winner);
   renderPlayers(players, positions, started && winner === null ? current : -1, started);
 
   diceLaunch.hidden = !launching || !turnPlayback.motion;
   if (!turnPlayback) {
     die.dataset.value = visible?.lastRoll ?? 1;
-    showBoardDie(visible?.dicePose, false, visible?.diceScale);
+    showBoardDie(visible?.dicePose, canRoll, visible?.diceScale);
   }
+  boardRoll.disabled = !canRoll || Boolean(diceResize);
+  if (boardRoll.disabled) clearDiceAim();
+  renderRollPrompt();
   renderTurnResult(visible);
   renderRollHistory(visible);
 }
@@ -1351,6 +1364,7 @@ function offline() {
   joinPending = false;
   figurePending = undefined;
   itemPending = undefined;
+  rollRequested = false;
   cancelPlayback();
   render();
 }
@@ -1373,6 +1387,7 @@ socket.on("game:joined", info => {
 socket.on("game:state", snapshot => receiveState(snapshot, true));
 socket.on("game:lobby-join", () => playSound("lobby-join"));
 socket.on("game:error", message => {
+  rollRequested = false;
   if (joinPending && slot < 0) registration = undefined;
   joinPending = false;
   render();
@@ -1385,7 +1400,8 @@ for (const type of ["contextmenu", "dragstart"]) {
   });
 }
 site.addEventListener("click", event => {
-  if (event.target.closest("button:enabled, summary[role=button]")) playSound("button-click");
+  const control = event.target.closest("button:enabled, summary[role=button]");
+  if (control && control !== boardRoll) playSound("button-click");
 }, { capture: true });
 
 byId("page-title").addEventListener("click", event => {
@@ -1455,6 +1471,49 @@ byId("inventory").addEventListener("click", event => {
   });
 });
 
+function requestRoll(aim = null) {
+  if (boardRoll.disabled || rollRequested || !socket.connected) return;
+  playSound("button-click");
+  rollRequested = true;
+  render();
+  socket.emit("game:roll", aim);
+}
+
+function clearDiceAim() {
+  if (!diceGesture) return;
+  const { pointerId } = diceGesture;
+  diceGesture = undefined;
+  boardRoll.classList.remove("is-aiming");
+  if (boardRoll.hasPointerCapture(pointerId)) boardRoll.releasePointerCapture(pointerId);
+}
+
+boardRoll.addEventListener("pointerdown", event => {
+  if (!event.isPrimary || event.button !== 0 || boardRoll.disabled || diceGesture) return;
+  diceGesture = { pointerId: event.pointerId, x: event.clientX, y: event.clientY };
+  boardRoll.setPointerCapture(event.pointerId);
+  boardRoll.classList.add("is-aiming");
+});
+
+boardRoll.addEventListener("pointerup", event => {
+  if (diceGesture?.pointerId !== event.pointerId) return;
+  const x = diceGesture.x - event.clientX;
+  const z = diceGesture.y - event.clientY;
+  clearDiceAim();
+  const distance = Math.hypot(x, z);
+  const fullPull = Math.max(60, Math.min(155, boardTiles.clientWidth * .23));
+  requestRoll(distance < 10 ? null : { x: x / distance, z: z / distance, power: Math.min(1, (distance - 10) / (fullPull - 10)) });
+});
+
+for (const type of ["pointercancel", "lostpointercapture"]) {
+  boardRoll.addEventListener(type, event => {
+    if (diceGesture?.pointerId === event.pointerId) clearDiceAim();
+  });
+}
+boardRoll.addEventListener("click", event => {
+  if (event.detail === 0 && !event.pointerType) requestRoll();
+});
+window.addEventListener("blur", clearDiceAim);
+
 const restartDialog = byId("restart-dialog");
 byId("restart").addEventListener("click", () => {
   restartDialog.returnValue = "";
@@ -1466,6 +1525,7 @@ restartDialog.addEventListener("close", () => {
 
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) return;
+  clearDiceAim();
   if (!turnPlayback && !diceResize) return;
   cancelDiceResize();
   cancelPlayback();

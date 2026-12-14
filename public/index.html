@@ -8,6 +8,8 @@
   <link rel="stylesheet" href="styles.css">
   <link rel="stylesheet" href="clay-themes.css">
   <link rel="stylesheet" href="clay-board-contours.css">
+  <link rel="prefetch" href="cursors/teal-grabbing.png" as="image" media="(any-pointer: fine) and (forced-colors: none)">
+  <link rel="prefetch" href="cursors/honey-grabbing.png" as="image" media="(any-pointer: fine) and (forced-colors: none)">
   <link rel="preload" as="image" href="clay-figure-frame-selected.webp">
   <link rel="preload" as="image" href="monsters-walk.webp">
   <link rel="preload" as="image" href="monsters-overhead.webp">
@@ -65,11 +67,8 @@
             <h2 id="board-title">Поле позора</h2>
             <span class="round">Ход <strong id="round">1</strong></span>
             <div class="turn-controls">
-              <div>
-                <p id="turn-label" role="status">Ждём игроков</p>
-                <p id="roll-countdown" class="caption" hidden></p>
-              </div>
-              <div class="inventory" id="inventory" role="group" aria-label="Ваш инвентарь" hidden></div>
+              <p id="turn-label" role="status">Ждём игроков</p>
+              <p id="roll-prompt" class="caption" hidden></p>
             </div>
           </header>
 
@@ -111,11 +110,13 @@
                   </div>
                 </div>
               </div>
+              <button class="board-roll" id="board-roll" type="button" aria-label="Бросить кубик" aria-describedby="roll-prompt" disabled></button>
             </div>
             <div class="dice-launch" id="dice-launch" aria-hidden="true" hidden>
               <span class="launch-die-surface"><span class="die"></span></span>
             </div>
           </div>
+          <div class="inventory" id="inventory" role="group" aria-label="Ваш инвентарь" hidden></div>
         </section>
 
         <aside class="side" aria-label="Управление партией">
