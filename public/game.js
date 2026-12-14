@@ -21,39 +21,54 @@ const token = crypto.randomUUID?.() ?? Array.from(
 ).join("");
 nameInput.value = "";
 
-const soundFiles = new Map(["lobby-join", "name-letter", "figure-change", "dice-impact"].map(name => [
-  name,
-  fetch(`/audio/${name}.mp3`).then(response => response.ok ? response.arrayBuffer() : null).catch(() => null)
-]));
+const soundLevels = { "lobby-join": .46, "name-letter": .40, "figure-change": .52, "dice-impact": 1 };
+const audioDecoder = window.OfflineAudioContext ? new OfflineAudioContext(1, 1, 44100) : null;
+const sounds = new Map();
+if (audioDecoder) {
+  for (const name of Object.keys(soundLevels)) {
+    sounds.set(name, fetch(`/audio/${name}.mp3`)
+      .then(response => response.ok ? response.arrayBuffer() : null)
+      .then(bytes => bytes && audioDecoder.decodeAudioData(bytes))
+      .catch(() => null));
+  }
+}
 let audioContext;
-let sounds;
+let audioResume;
 
 function enableSound(event) {
-  if (!event.isTrusted || !window.AudioContext) return;
+  if (!event.isTrusted || !audioDecoder || !window.AudioContext) return;
   audioContext ??= new AudioContext();
-  if (audioContext.state !== "running") audioContext.resume().catch(() => {});
-  sounds ??= new Map(Array.from(soundFiles, ([name, file]) => [
-    name,
-    file.then(bytes => bytes && audioContext.decodeAudioData(bytes)).catch(() => null)
-  ]));
+  if (audioContext.state !== "running") {
+    audioResume ??= audioContext.resume().catch(() => {}).finally(() => { audioResume = undefined; });
+  }
 }
 
 for (const event of ["pointerup", "keydown", "click"]) {
   document.addEventListener(event, enableSound, { capture: true });
 }
 
-async function playSound(name, volume = 1, signal) {
+async function playSound(name, volume = 1, signal, at = performance.now()) {
   if (!audioContext || document.hidden || signal?.aborted) return;
-  const requestedAt = performance.now();
   const buffer = await sounds.get(name);
+  if (audioContext.state !== "running") await audioResume;
   if (!buffer || audioContext.state !== "running" || document.hidden ||
-      signal?.aborted || performance.now() - requestedAt > 300) return;
+      signal?.aborted || performance.now() - at > 300) return;
   const source = audioContext.createBufferSource();
   const gain = audioContext.createGain();
   source.buffer = buffer;
-  gain.gain.value = volume;
+  gain.gain.value = volume * soundLevels[name];
   source.connect(gain).connect(audioContext.destination);
-  source.start();
+  if (signal) {
+    const stop = () => source.stop();
+    signal.addEventListener("abort", stop, { once: true });
+    source.onended = () => signal.removeEventListener("abort", stop);
+  }
+
+  const output = audioContext.getOutputTimestamp?.();
+  const time = output?.performanceTime > 0
+    ? output.contextTime + (at - output.performanceTime) / 1000
+    : audioContext.currentTime + (at - performance.now()) / 1000;
+  source.start(Math.max(audioContext.currentTime, time));
 }
 
 function element(tag, className, text) {
@@ -431,6 +446,12 @@ async function launchDice(playback, frames) {
   }
 }
 
+function playDiceSounds(playback, floorSounds, duration, startedAt) {
+  for (const { progress, volume } of floorSounds) {
+    playSound("dice-impact", volume, playback.controller.signal, startedAt + duration * progress);
+  }
+}
+
 async function animateDice(playback, frames, floorSounds, useWebGL = true) {
   const duration = playback.timing.dice - playback.diceDelay;
   const scale = playback.diceScale;
@@ -440,16 +461,17 @@ async function animateDice(playback, frames, floorSounds, useWebGL = true) {
     if (turnPlayback !== playback) return;
   }
 
-  for (const { progress, volume } of floorSounds) {
-    pause(playback, duration * progress).then(() => playSound("dice-impact", volume, playback.controller.signal));
+  if (!playback.motion) {
+    playDiceSounds(playback, floorSounds, duration, performance.now());
+    return pause(playback, duration);
   }
-  if (!playback.motion) return pause(playback, duration);
 
   boardDice.hidden = false;
   placeDice(frames.at(-1), scale);
   const samples = frames.length > 1 ? frames : [frames[0], frames[0]];
   const options = { duration, fill: "backwards" };
   const movement = diceStage.animate(samples.map(pose => ({ transform: diceTravel(diceOffset(pose)) })), options);
+  movement.ready.then(() => playDiceSounds(playback, floorSounds, duration, movement.startTime), () => {});
   const moving = waitForAnimation(playback, movement);
   const rotating = playFrames(playback, die, samples.map(pose => ({ transform: diceTurn(pose) })), options);
   const shadow = playFrames(playback, dieShadow, samples.map(([, height, , x, y, z, w]) => {
@@ -1204,8 +1226,17 @@ byId("join-form").addEventListener("submit", event => {
   registration = { name, figure };
   join(name, figure);
 });
+let nameShake;
 nameInput.addEventListener("input", event => {
-  if (event.inputType === "insertText" && /\p{L}/u.test(event.data ?? "")) playSound("name-letter");
+  const typed = event.inputType === "insertText" || event.inputType === "insertCompositionText";
+  if (!typed && !event.inputType?.startsWith("delete")) return;
+  playSound("name-letter");
+  if (reduction.matches || typeof nameInput.animate !== "function") return;
+  nameShake?.cancel();
+  nameShake = nameInput.animate(
+    { textIndent: ["0px", "0.8px", "-0.6px", "0px"] },
+    { duration: 110, easing: "ease-out" }
+  );
 });
 byId("figures").addEventListener("change", event => {
   if (!state?.started) playSound("figure-change");
