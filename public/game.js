@@ -179,7 +179,6 @@ function setPieceFlattened(piece, flattened) {
 function renderBoard(players, positions, event, moving, flattened, reversed, winner) {
   const layout = pawnLayout(positions);
   stops.forEach(({ stop, label }, cell) => {
-    stop.classList.toggle("arrived", event?.cell === cell);
     if (label) {
       const start = cell === (reversed ? lastCell : 0);
       stop.classList.toggle("start", start);
