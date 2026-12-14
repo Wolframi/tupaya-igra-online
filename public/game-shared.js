@@ -9,6 +9,7 @@ const GameShared = (() => {
   });
   const maxPlayers = 6;
   const minPlayers = 2;
+  const items = Object.freeze({ water: "Ведро с водой" });
   const diceEffectNames = Object.freeze({
     large: "Кубик-гигант",
     tiny: "Кубик-крошка",
@@ -46,7 +47,7 @@ const GameShared = (() => {
     });
   }
 
-  return { figures, minPlayers, maxPlayers, diceEffectNames, pawnLayout };
+  return { figures, minPlayers, maxPlayers, items, diceEffectNames, pawnLayout };
 })();
 
 if (typeof module !== "undefined") module.exports = GameShared;

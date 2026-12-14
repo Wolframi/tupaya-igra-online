@@ -1,7 +1,7 @@
 "use strict";
 
 const byId = id => document.getElementById(id);
-const { figures, maxPlayers, diceEffectNames, pawnLayout } = GameShared;
+const { figures, maxPlayers, items, diceEffectNames, pawnLayout } = GameShared;
 let boardSize;
 let lastCell;
 let stops = [];
@@ -12,6 +12,7 @@ let state;
 let slot = -1;
 let joinPending = false;
 let figurePending;
+let itemPending;
 let toastTimer;
 
 let registration;
@@ -154,11 +155,32 @@ function createBoard(size) {
     const alert = element("span", "stop-symbol", "?");
     alert.setAttribute("role", "img");
     alert.setAttribute("aria-label", "Сюрприз");
+    const puddle = element("span", "water-puddle");
+    puddle.hidden = true;
+    puddle.setAttribute("role", "img");
+    puddle.setAttribute("aria-label", `Лужа на клетке ${cell}`);
     const pieces = element("div", "stop-pieces");
-    stop.append(alert, pieces);
-    return { stop, pieces, label };
+    stop.append(alert, puddle, pieces);
+    return { stop, pieces, puddle, label };
   });
   boardTiles.replaceChildren(...stops.map(({ stop }) => stop));
+}
+
+function renderPuddles(puddles, animate) {
+  const counts = new Map();
+  for (const { cell } of puddles) counts.set(cell, (counts.get(cell) ?? 0) + 1);
+  stops.forEach(({ puddle }, cell) => {
+    const count = counts.get(cell) ?? 0;
+    const newSpill = count > Number(puddle.dataset.spills ?? 0);
+    puddle.hidden = count === 0;
+    puddle.dataset.spills = count;
+    if (!newSpill || !animate || reduction.matches || typeof puddle.animate !== "function") return;
+    for (const animation of puddle.getAnimations()) animation.cancel();
+    puddle.animate({ backgroundPosition: ["0 0", "100% 0", "0 100%", "100% 100%", "100% 100%"] }, {
+      duration: 520,
+      easing: "steps(4, jump-end)"
+    });
+  });
 }
 
 function pointOnCell(cell, [x, y], bounds) {
@@ -538,7 +560,7 @@ function renderRollHistory(visible, ready) {
   lastHistory = signature;
   const list = byId("recent-turns");
   list.hidden = !history.length;
-  list.replaceChildren(...history.map(({ name, roll, stride, landing, surprise, impact, blocked }) => {
+  list.replaceChildren(...history.map(({ name, roll, stride, landing, surprise, impact, blocked, slip }) => {
     const row = element("li", "recent-turn");
     const number = element("span", "recent-number", roll);
     number.title = "Выпало " + roll;
@@ -547,6 +569,7 @@ function renderRollHistory(visible, ready) {
     if (stride) detail.append(element("span", "recent-outcome", describeRoll(roll, stride)));
     if (impact) detail.append(element("span", "recent-outcome", impact));
     if (blocked) detail.append(element("span", "recent-outcome", blocked));
+    if (slip) detail.append(element("span", "recent-outcome", slip));
     if (surprise) {
       const effect = element("span", "recent-outcome");
       effect.append(element("strong", "recent-surprise", surprise.name), " · " + describeSurpriseMoves(surprise));
@@ -935,6 +958,56 @@ function animateDiceReactions(playback, rollFrames, hits, nearMisses) {
   ]);
 }
 
+async function playSurprise(playback, snapshot, event) {
+  playback.phase = "surprise";
+  playback.event = event;
+  playback.surprise = snapshot.lastSurprise;
+  playback.reversed = Boolean(snapshot.reversed);
+  if (event.diceEffect) {
+    playback.diceEffects = snapshot.diceEffects;
+    playback.diceScale = snapshot.diceScale ?? 1;
+    showBoardDie(snapshot.dicePose, false, playback.diceScale);
+  }
+  render();
+  await pause(playback, playback.timing.surprise);
+  if (turnPlayback !== playback || (!event.moves.length && !event.blocks?.length)) return;
+
+  const effectRecovery = snapshot.recoveries?.effect ?? [];
+  if (effectRecovery.length) {
+    await recoverPawns(playback, effectRecovery);
+    if (turnPlayback !== playback) return;
+  }
+  playback.phase = "effect";
+  render();
+  const directSlot = event.moves.find(move => move.direct)?.slot;
+  await animatePawns(playback, snapshot.positions, playback.timing.effect, {
+    directSlot,
+    diePose: playback.diceEffects?.soft ? null : snapshot.dicePose
+  });
+  if (turnPlayback !== playback || !event.blocks?.length) return;
+  playback.positions = snapshot.positions;
+  playback.moving.clear();
+  await animateBlocked(playback, event.blocks, snapshot.dicePose);
+}
+
+function animateSlip(playback, { slip, positions }) {
+  playback.phase = "slip";
+  playback.slip = slip;
+  playback.positions = positions;
+  playback.moving.clear();
+  render();
+  const sprite = boardPieces[slip.slot]?.firstElementChild;
+  const duration = playback.timing.slip;
+  if (!playback.motion || !sprite) return pause(playback, duration);
+  return playFrames(playback, sprite, [
+    { rotate: "0deg", translate: "0 0", offset: 0 },
+    { rotate: "-26deg", translate: "-10% -12%", offset: .19 },
+    { rotate: "86deg", translate: "19% 10%", offset: .48 },
+    { rotate: "90deg", translate: "20% 12%", offset: .78 },
+    { rotate: "0deg", translate: "0 0", offset: 1 }
+  ], { duration, easing: "ease-in-out" });
+}
+
 async function playTurn(previous, snapshot) {
   cancelDiceResize();
   const active = snapshot.turn;
@@ -1006,39 +1079,10 @@ async function playTurn(previous, snapshot) {
     playback.moving.clear();
     if (snapshot.walkBlock) {
       await animateBlocked(playback, [snapshot.walkBlock], restingPose);
-      return;
+    } else if (event) {
+      await playSurprise(playback, snapshot, event);
     }
-    if (!event) return;
-
-    playback.phase = "surprise";
-    playback.event = event;
-    playback.surprise = snapshot.lastSurprise;
-    playback.reversed = Boolean(snapshot.reversed);
-    if (event.diceEffect) {
-      playback.diceEffects = snapshot.diceEffects;
-      playback.diceScale = snapshot.diceScale ?? 1;
-      showBoardDie(snapshot.dicePose, false, playback.diceScale);
-    }
-    render();
-    await pause(playback, playback.timing.surprise);
-    if (turnPlayback !== playback || (!event.moves.length && !event.blocks?.length)) return;
-
-    const effectRecovery = snapshot.recoveries?.effect ?? [];
-    if (effectRecovery.length) {
-      await recoverPawns(playback, effectRecovery);
-      if (turnPlayback !== playback) return;
-    }
-    playback.phase = "effect";
-    render();
-    const directSlot = event.moves.find(move => move.direct)?.slot;
-    await animatePawns(playback, snapshot.positions, playback.timing.effect, {
-      directSlot,
-      diePose: playback.diceEffects?.soft ? null : snapshot.dicePose
-    });
-    if (turnPlayback !== playback || !event.blocks?.length) return;
-    playback.positions = snapshot.positions;
-    playback.moving.clear();
-    await animateBlocked(playback, event.blocks, snapshot.dicePose);
+    if (turnPlayback === playback && snapshot.slip) await animateSlip(playback, snapshot);
   } finally {
     if (turnPlayback === playback) {
       turnPlayback = null;
@@ -1057,6 +1101,7 @@ function receiveState(snapshot, mayAnimate) {
   }
   const previous = state;
   state = snapshot;
+  renderPuddles(snapshot.puddles ?? [], mayAnimate && previous?.started && !layoutChanged && !document.hidden);
   const player = state.players[slot];
   if (registration && player) registration.figure = player.figure;
   if (state.started) prepareDiceScene();
@@ -1089,6 +1134,7 @@ function turnMessage(visible) {
     case "walk": return `Выпало ${result}. Фишка игрока ${name} идёт на клетку ${landing}.`;
     case "surprise": return `${name} останавливается на клетке ${event.cell}.`;
     case "effect": return `Фишки идут к новым клеткам после сюрприза на клетке ${event.cell}.`;
+    case "slip": return turnPlayback.slip.message;
     case "blocked": return turnPlayback.blocks.map(({ slot, cell }) =>
       `Кубик перекрыл игроку ${turnPlayback.players[slot].name} путь на клетку ${cell}.`
     ).join(" ");
@@ -1130,6 +1176,25 @@ function renderLobby(players, started) {
   joinButton.disabled = !socket.connected || joinPending || !radios.value;
 }
 
+function renderInventory(player, visible, canUse) {
+  const inventory = byId("inventory");
+  const available = player?.items ?? [];
+  inventory.hidden = !visible || !available.length;
+  const signature = available.join(",");
+  if (inventory.dataset.items !== signature) {
+    inventory.dataset.items = signature;
+    inventory.replaceChildren(...available.map(item => {
+      const button = element("button", "inventory-slot");
+      button.type = "button";
+      button.dataset.item = item;
+      button.setAttribute("aria-label", items[item]);
+      button.title = items[item];
+      return button;
+    }));
+  }
+  for (const button of inventory.children) button.disabled = !canUse;
+}
+
 function render() {
   if (!turnPlayback) presentedState = state;
   const visible = presentedState;
@@ -1143,11 +1208,12 @@ function render() {
   const isPlayer = Boolean(players[slot]);
   const yourTurn = isPlayer && current === slot;
   const extraThrow = started && !visible.rolled && current === visible.bonusPlayer;
-  const canRoll = isPlayer && socket.connected && started && slot === current && winner === null && !visible.rolled && !busy;
+  const canRoll = isPlayer && socket.connected && started && slot === current && winner === null && !visible.rolled && !busy && !itemPending;
   const launching = turnPlayback?.phase === "launch";
   const dieOnBoard = Boolean(visible?.dicePose || (turnPlayback && !launching));
 
   renderLobby(state?.players ?? initialPlayers, Boolean(state?.started));
+  renderInventory(state?.players[slot], started && winner === null, canRoll);
   byId("match-status").hidden = !started;
   byId("restart").hidden = !isPlayer || !started;
   byId("restart").disabled = !socket.connected || busy;
@@ -1223,6 +1289,7 @@ function offline() {
   status.hidden = false;
   joinPending = false;
   figurePending = undefined;
+  itemPending = undefined;
   rollRequested = false;
   cancelPlayback();
   render();
@@ -1316,6 +1383,20 @@ byId("ready").addEventListener("click", () => {
   const player = state?.players[slot];
   if (player && !state.started) socket.emit("game:ready", !player.ready);
 });
+byId("inventory").addEventListener("click", event => {
+  const button = event.target.closest("button:enabled");
+  if (!button || itemPending || !socket.connected) return;
+  const request = { item: button.dataset.item };
+  itemPending = request;
+  render();
+  socket.timeout(5000).emit("game:use-item", request.item, (error, message) => {
+    if (itemPending !== request) return;
+    itemPending = undefined;
+    render();
+    if (error || message) notify(message ?? "Сервер не подтвердил использование предмета.");
+  });
+});
+
 function requestRoll(trigger, aim = null) {
   if (trigger.disabled || rollRequested || turnPlayback || !socket.connected) return;
   playSound("button-click");

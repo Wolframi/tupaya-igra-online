@@ -17,6 +17,9 @@
   <link rel="preload" as="image" href="monsters-walk-side.webp">
   <link rel="preload" as="image" href="monsters-blocked.webp">
   <link rel="preload" as="image" href="monsters-fear.webp">
+  <link rel="preload" as="image" href="inventory-slot.webp">
+  <link rel="preload" as="image" href="inventory-water.webp">
+  <link rel="preload" as="image" href="water-spill-frames.webp">
   <script type="importmap">{"imports":{"three":"/vendor/three/three.module.js"}}</script>
   <script src="/socket.io/socket.io.js" defer></script>
   <script src="game-shared.js" defer></script>
@@ -108,6 +111,7 @@
               <button class="die-trigger board-roll" id="board-roll" type="button" aria-label="Подбросить кубик на поле" disabled></button>
             </div>
           </div>
+          <div class="inventory" id="inventory" role="group" aria-label="Ваш инвентарь" hidden></div>
         </section>
 
         <aside class="side" aria-label="Управление партией">

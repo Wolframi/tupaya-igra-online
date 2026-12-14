@@ -163,6 +163,26 @@ button, input, select, textarea, summary, a { -webkit-tap-highlight-color: trans
 .side { grid-area: side; display: grid; gap: 16px; min-width: 0; }
 .card { min-width: 0; padding: 20px; border: 1px solid var(--line); border-radius: 24px 26px 22px 25px; background: var(--surface); box-shadow: 0 5px 15px var(--shadow); overflow-wrap: anywhere; }
 .board-card { grid-area: board; padding: 20px; }
+.inventory { display: flex; flex-wrap: wrap; justify-content: center; gap: 7px; margin-top: 9px; }
+.inventory-slot {
+  width: clamp(52px, 8vw, 64px);
+  aspect-ratio: 1;
+  padding: 0;
+  border: 0;
+  border-radius: 23%;
+  background: url("inventory-slot.webp") center / contain no-repeat;
+}
+.inventory-slot[data-item="water"]::before {
+  content: "";
+  display: block;
+  width: 80%;
+  height: 80%;
+  margin: auto;
+  background: url("inventory-water.webp") center / contain no-repeat;
+}
+.inventory-slot:disabled { opacity: .73; }
+.inventory-slot:enabled:hover { filter: brightness(1.09); }
+.inventory-slot:enabled:active { scale: .96; }
 .board-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 12px; }
 .board-head .caption { grid-column: 1 / -1; }
 .section-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
@@ -416,6 +436,14 @@ h2 { margin: 0; font-size: 24px; line-height: 1.12; }
   inset: 0;
   z-index: 6;
   pointer-events: none;
+}
+.water-puddle {
+  position: absolute;
+  inset: 20% 1% -12%;
+  z-index: 2;
+  pointer-events: none;
+  background: url("water-spill-frames.webp") 100% 100% / 200% 200% no-repeat;
+  filter: brightness(1.13) drop-shadow(0 1px 0 #154a5c) drop-shadow(0 0 1px #e4ffffa6);
 }
 .stop-pieces {
   position: absolute;
