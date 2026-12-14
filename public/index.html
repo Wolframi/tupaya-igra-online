@@ -8,8 +8,6 @@
   <link rel="stylesheet" href="styles.css">
   <link rel="stylesheet" href="clay-themes.css">
   <link rel="stylesheet" href="clay-board-contours.css">
-  <link rel="prefetch" href="cursors/teal-grabbing.png" as="image" media="(any-pointer: fine) and (forced-colors: none)">
-  <link rel="prefetch" href="cursors/honey-grabbing.png" as="image" media="(any-pointer: fine) and (forced-colors: none)">
   <link rel="preload" as="image" href="clay-figure-frame-selected.webp">
   <link rel="preload" as="image" href="monsters-walk.webp">
   <link rel="preload" as="image" href="monsters-overhead.webp">
@@ -66,7 +64,13 @@
           <header class="board-head">
             <h2 id="board-title">Поле позора</h2>
             <span class="round">Ход <strong id="round">1</strong></span>
-            <p class="caption" id="turn-label" role="status">Ждём игроков</p>
+            <div class="turn-controls">
+              <div>
+                <p id="turn-label" role="status">Ждём игроков</p>
+                <p id="roll-countdown" class="caption" hidden></p>
+              </div>
+              <div class="inventory" id="inventory" role="group" aria-label="Ваш инвентарь" hidden></div>
+            </div>
           </header>
 
           <div class="board" id="board">
@@ -107,32 +111,28 @@
                   </div>
                 </div>
               </div>
-              <button class="die-trigger board-roll" id="board-roll" type="button" aria-label="Подбросить кубик на поле" disabled></button>
+            </div>
+            <div class="dice-launch" id="dice-launch" aria-hidden="true" hidden>
+              <span class="launch-die-surface"><span class="die"></span></span>
             </div>
           </div>
-          <div class="inventory" id="inventory" role="group" aria-label="Ваш инвентарь" hidden></div>
         </section>
 
         <aside class="side" aria-label="Управление партией">
           <section class="card match-status" id="match-status" aria-labelledby="match-title" hidden>
-            <h2 id="match-title">Партия</h2>
-            <div class="match-actions" id="controls">
-              <div>
-                <p id="log" class="caption" role="status"></p>
-                <p class="caption" id="route-label" hidden>Финиш на клетке 0. Броски ведут к меньшим номерам.</p>
-                <p class="caption" id="dice-effects" role="status" hidden></p>
-                <p id="roll-instruction" class="caption" hidden></p>
-                <div role="status">
-                  <p class="surprise-note" id="surprise-note" hidden>
-                    <strong id="surprise-title"></strong>
-                    <span id="surprise-outcome"></span>
-                  </p>
-                </div>
-              </div>
-              <button class="die-trigger side-dice-stage" id="side-roll" type="button" aria-label="Бросить кубик на поле" aria-describedby="roll-instruction" disabled hidden>
-                <span class="side-die-surface" aria-hidden="true"><span class="die"></span></span>
-              </button>
+            <h2 id="match-title">Итог хода</h2>
+            <div class="match-actions" id="controls" role="status" aria-atomic="true">
+              <p class="turn-result" id="turn-result"></p>
+              <p id="log" class="turn-detail"></p>
+              <p class="surprise-note" id="surprise-note" hidden>
+                <strong id="surprise-title"></strong>
+                <span id="surprise-outcome"></span>
+              </p>
+              <ul class="turn-notes" id="turn-notes" hidden></ul>
             </div>
+            <p class="caption" id="item-notice" role="status" hidden></p>
+            <p class="caption" id="route-label" hidden>Финиш на клетке 0. Фишки идут к меньшим номерам.</p>
+            <p class="caption" id="dice-effects" hidden></p>
             <button class="text-button restart" id="restart" type="button" hidden>Начать заново</button>
           </section>
 
@@ -162,7 +162,6 @@
 
         <section class="card roll-history" id="roll-history" aria-labelledby="history-title" hidden>
           <h2 id="history-title">Последние ходы</h2>
-          <p id="side-dice-text" class="caption">Кубик ещё не бросали.</p>
           <ol class="recent-turns" id="recent-turns" aria-label="Недавние броски и сюрпризы" hidden></ol>
         </section>
       </div>

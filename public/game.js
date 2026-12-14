@@ -153,15 +153,12 @@ function createBoard(size) {
       confetti.setAttribute("aria-hidden", "true");
       stop.append(label, confetti);
     }
-    const alert = element("span", "stop-symbol", "?");
-    alert.setAttribute("role", "img");
-    alert.setAttribute("aria-label", "Сюрприз");
     const puddle = element("span", "water-puddle");
     puddle.hidden = true;
     puddle.setAttribute("role", "img");
     puddle.setAttribute("aria-label", `Лужа на клетке ${cell}`);
     const pieces = element("div", "stop-pieces");
-    stop.append(alert, puddle, pieces);
+    stop.append(puddle, pieces);
     return { stop, pieces, puddle, label };
   });
   boardTiles.replaceChildren(...stops.map(({ stop }) => stop));
@@ -240,6 +237,7 @@ function renderBoard(players, positions, event, moving, flattened, reversed, win
     piece.style.top = y * 100 + "%";
     piece.style.width = size * 100 + "%";
     piece.style.zIndex = Math.round(y * 100);
+    pawnHeadings[index] = forwardHeading(positions[index], reversed, pawnHeadings[index]);
     piece.style.setProperty("--pawn-heading", `${pawnHeadings[index]}deg`);
     piece.classList.toggle("is-crushed", Boolean(flattened?.[index]));
     if (piece.parentNode !== tile) tile.append(piece);
@@ -274,25 +272,23 @@ function renderPlayers(players, positions, active, started) {
 }
 
 const die = byId("die");
-const sideRoll = byId("side-roll");
-const sideSurface = sideRoll.querySelector(".side-die-surface");
-const sideDie = sideSurface.querySelector(".die");
-sideDie.append(...Array.from(die.children, face => face.cloneNode()));
-const boardRoll = byId("board-roll");
+const diceLaunch = byId("dice-launch");
+const launchSurface = diceLaunch.querySelector(".launch-die-surface");
+const launchDie = launchSurface.querySelector(".die");
+launchDie.append(...Array.from(die.children, face => face.cloneNode()));
 const boardDice = byId("board-dice");
 const diceStage = byId("dice-stage");
 const dieShadow = byId("die-shadow");
 const diceCanvas = byId("dice-canvas");
 const reduction = matchMedia("(prefers-reduced-motion: reduce)");
 const minimumFearLead = 175;
-const sidePose = [0, 0, 0, 0, 0, 0, 1];
-sideDie.style.transform = diceTurn(sidePose);
+const launchPose = [0, 0, 0, 0, 0, 0, 1];
 let preparingDiceScene = false;
 let diceScene;
 let diceResize;
 let lastHistory;
-let rollRequested = false;
-let diceGesture = null;
+let rollDeadline = 0;
+let countdownTimer;
 let turnPlayback = null;
 let presentedState;
 
@@ -360,8 +356,6 @@ function diceTurn([, , , x, y, z, w]) {
 function placeDice(pose, scale) {
   const [x, y] = diceOffset(pose);
   boardDice.style.setProperty("--dice-scale", scale);
-  boardDice.style.setProperty("--die-x", (50 + x * 100) + "%");
-  boardDice.style.setProperty("--die-y", (50 + y * 100) + "%");
   diceStage.style.transform = `${diceTravel([x, y])} scale(${diceAirScale(pose, scale)})`;
   die.style.transform = diceTurn(pose);
 }
@@ -408,14 +402,6 @@ function showBoardDie(pose, active = false, scale = 1) {
   hidePhysicalDie();
 }
 
-function showSideDie() {
-  if (!sideRoll.hidden && !reduction.matches && diceScene?.available) {
-    showPhysicalDie(sideSurface);
-    if (diceScene.show(sidePose, false)) return;
-  }
-  if (diceCanvas.parentElement === sideSurface) hidePhysicalDie();
-}
-
 function spinPhysicalDie(playback, container, poses, movement) {
   showPhysicalDie(container);
   return diceScene.play(poses, movement, playback.controller.signal).then(completed => {
@@ -426,7 +412,7 @@ function spinPhysicalDie(playback, container, poses, movement) {
 
 async function launchDice(playback, frames) {
   const duration = playback.timing.launch;
-  const source = sideSurface.getBoundingClientRect();
+  const source = launchSurface.getBoundingClientRect();
   if (!playback.motion || !source.width) {
     await pause(playback, duration);
     return false;
@@ -459,19 +445,20 @@ async function launchDice(playback, frames) {
       end * (dx - driftX * carry / 3) + arrival * dx;
     const y = start * (dy * .35 - lift) + end * (dy - driftY * carry / 3) + arrival * dy;
     return {
-      transform: `translate3d(${x}px, ${y}px, 0) scale(${1 + (scale - 1) * progress})`
+      transform: `translate3d(${x}px, ${y}px, 0) scale(${.7 + (scale - .7) * progress})`,
+      opacity: Math.min(1, progress * 7)
     };
   });
-  const flightPoses = [sidePose, pose];
-  const useWebGL = sideSurface.dataset.renderer === "webgl" && diceScene?.available;
+  const flightPoses = [launchPose, pose];
+  const useWebGL = diceScene?.available;
   const options = { duration, fill: "both" };
-  const movement = sideSurface.animate(flight, options);
-  const rotation = sideDie.animate(flightPoses.map(pose => ({ transform: diceTurn(pose) })), options);
+  const movement = launchSurface.animate(flight, options);
+  const rotation = launchDie.animate(flightPoses.map(pose => ({ transform: diceTurn(pose) })), options);
   try {
     const [, , completed] = await Promise.all([
       waitForAnimation(playback, movement),
       waitForAnimation(playback, rotation),
-      useWebGL && spinPhysicalDie(playback, sideSurface, flightPoses, movement)
+      useWebGL && spinPhysicalDie(playback, launchSurface, flightPoses, movement)
     ]);
     return completed;
   } finally {
@@ -540,27 +527,23 @@ async function animateDice(playback, frames, floorSounds, useWebGL = true) {
   ]);
 }
 
-function renderRollHistory(visible, ready) {
+function renderRollHistory(visible) {
   const history = visible?.history ?? [];
-  byId("roll-history").hidden = !ready && !history.length;
-  const rolling = rollRequested || ["launch", "dice"].includes(turnPlayback?.phase);
-  const roll = turnPlayback?.roll ?? visible?.lastRoll ?? history[0]?.roll;
-  const stride = turnPlayback?.stride ?? history[0]?.stride;
-  setText("side-dice-text", rolling ? "Кубик крутится…" :
-    roll ? "Выпало " + describeRoll(roll, stride) : "Кубик ещё не бросали.");
+  byId("roll-history").hidden = !history.length;
 
   const signature = JSON.stringify(history);
   if (signature === lastHistory) return;
   lastHistory = signature;
   const list = byId("recent-turns");
   list.hidden = !history.length;
-  list.replaceChildren(...history.map(({ name, roll, stride, landing, surprise, impact, blocked, slip }) => {
+  list.replaceChildren(...history.map(({ name, roll, stride, origin, landing, destination, surprise, impact, blocked, slip }) => {
     const row = element("li", "recent-turn");
     const number = element("span", "recent-number", roll);
     number.title = "Выпало " + roll;
     const detail = element("div");
-    detail.append(element("strong", "recent-name", name), element("span", "recent-cell", " · клетка " + landing));
-    if (stride) detail.append(element("span", "recent-outcome", describeRoll(roll, stride)));
+    detail.append(element("strong", "recent-name", name), element("span", "recent-cell", " · итоговая клетка " + (destination ?? landing)));
+    detail.append(element("span", "recent-outcome", describeTurnMove({ origin, landing, destination })));
+    if (stride) detail.append(element("span", "recent-outcome", `Шагов после удвоения — ${stride}.`));
     if (impact) detail.append(element("span", "recent-outcome", impact));
     if (blocked) detail.append(element("span", "recent-outcome", blocked));
     if (slip) detail.append(element("span", "recent-outcome", slip));
@@ -575,12 +558,18 @@ function renderRollHistory(visible, ready) {
 }
 
 function describeRoll(roll, stride) {
-  return stride ? `${roll} × 2 = ${stride}` : String(roll);
+  return stride ? `${roll} · шагов после удвоения — ${stride}` : String(roll);
+}
+
+function describeTurnMove({ origin, landing, destination = landing }) {
+  const movement = origin === undefined ? `Клетка после броска — ${landing}.`
+    : origin === landing ? `Фишка осталась на клетке ${origin}.`
+      : `Фишка с клетки ${origin} дошла до клетки ${landing}.`;
+  return destination === landing ? movement : `${movement} После сюрприза — клетка ${destination}.`;
 }
 
 function describeSurpriseMoves(surprise) {
   if (surprise.description) return surprise.description;
-  if (surprise.reverseRoute) return "Старт и финиш поменялись местами.";
   if (!surprise.moves.length) return "Фишки остались на месте.";
   return surprise.moves.map(({ name, from, to }) =>
     `${name} переходит ${from === undefined ? "" : "с клетки " + from + " "}на клетку ${to}.`
@@ -593,7 +582,7 @@ function renderLastSurprise(surprise) {
     note.hidden = true;
     return;
   }
-  setText("surprise-title", `Сюрприз на клетке ${surprise.cell} · ${surprise.name}.`);
+  setText("surprise-title", `Клетка ${surprise.cell} · ${surprise.name}`);
   setText("surprise-outcome", describeSurpriseMoves(surprise));
   note.hidden = false;
 }
@@ -647,6 +636,15 @@ function pawnHeading(from, to) {
   return Math.atan2(-dx, dy) * 180 / Math.PI;
 }
 
+function forwardHeading(cell, reversed, heading) {
+  const next = cell + (reversed ? -1 : 1);
+  return next < 0 || next > lastCell ? heading : nearestHeading(heading, pawnHeading(cell, next));
+}
+
+function nearestHeading(heading, next) {
+  return next + 360 * Math.round((heading - next) / 360);
+}
+
 function walkFrames(from, to, index, bounds, direct, diePoint) {
   const start = from[index];
   const change = to[index] - start;
@@ -677,7 +675,7 @@ function walkFrames(from, to, index, bounds, direct, diePoint) {
     const next = pawnHeading(previous, cell);
     const original = `${heading}deg`;
     // Choose the closest equivalent angle so each pivot takes the shorter route.
-    heading = next + 360 * Math.round((heading - next) / 360);
+    heading = nearestHeading(heading, next);
     const rotate = `${heading}deg`;
     sprites.push(
       { backgroundImage: ready, rotate: original, transform: "none", offset: stride / distance, easing: "ease-out" },
@@ -723,9 +721,6 @@ async function animatePawns(playback, target, duration, { directSlot = null, die
   if (!playback.motion || !bounds.width || !bounds.height) {
     await pause(playback, duration);
     if (turnPlayback !== playback) return;
-    target.forEach((cell, index) => {
-      if (cell !== null && cell !== from[index]) pawnHeadings[index] = pawnHeading(previousStep(index), cell);
-    });
     if (!slips.length) return;
     playback.positions = target;
     return Promise.all(slips.map(slip => animateSlip(playback, slip)));
@@ -789,10 +784,18 @@ async function animatePawns(playback, target, duration, { directSlot = null, die
     }
     await Promise.all(animations);
     if (turnPlayback !== playback) return;
-    pawnHeadings[index] = heading;
     piece.style.setProperty("--pawn-heading", `${heading}deg`);
     const slip = slips.find(entry => entry.slot === index);
     if (slip) await animateSlip(playback, slip, piece.firstElementChild, previousStep(index));
+    if (turnPlayback !== playback) return;
+    const forward = forwardHeading(target[index], playback.reversed, heading);
+    if (forward !== heading) {
+      await playFrames(playback, piece.firstElementChild, [{ rotate: `${heading}deg` }, { rotate: `${forward}deg` }],
+        { duration: playback.timing.face, easing: "ease-out", fill: "forwards" });
+    }
+    if (turnPlayback !== playback) return;
+    pawnHeadings[index] = forward;
+    piece.style.setProperty("--pawn-heading", `${forward}deg`);
   }));
   if (turnPlayback === playback) layer.replaceChildren();
 }
@@ -1042,13 +1045,14 @@ async function playTurn(previous, snapshot) {
   cancelDiceResize();
   const active = snapshot.turn;
   const event = snapshot.lastEvent;
+  const summary = snapshot.history[0];
   const landing = previous.positions.slice();
-  landing[active] = snapshot.history[0].landing;
+  landing[active] = summary.landing;
   const firstThrow = !previous.dicePose;
   const restingPose = snapshot.rollFrames.at(-1);
   const playback = {
     players: snapshot.players,
-    name: snapshot.players[active].name,
+    summary,
     timing: snapshot.timing,
     diceScale: previous.diceScale ?? 1,
     diceEffects: previous.diceEffects,
@@ -1061,11 +1065,9 @@ async function playTurn(previous, snapshot) {
     moving: new Set(),
     slips: [],
     flattened: previous.flattened.slice(),
-    impactSummary: snapshot.history[0].impact,
     crushed: snapshot.hits.some(hit => hit.slot === active),
     phase: firstThrow ? "launch" : "dice",
     roll: snapshot.lastRoll,
-    stride: snapshot.history[0].stride,
     event: null
   };
   const firstHit = playback.motion ? snapshot.hits.find(hit => !playback.flattened[hit.slot]) : null;
@@ -1083,7 +1085,7 @@ async function playTurn(previous, snapshot) {
       useWebGL = await launchDice(playback, snapshot.rollFrames);
       if (turnPlayback !== playback) return;
       playback.phase = "dice";
-      sideRoll.hidden = true;
+      diceLaunch.hidden = true;
     }
     await Promise.all([
       animateDice(playback, snapshot.rollFrames, snapshot.floorSounds ?? [], useWebGL),
@@ -1092,10 +1094,12 @@ async function playTurn(previous, snapshot) {
     if (turnPlayback !== playback) return;
     playback.phase = "result";
     die.dataset.value = playback.roll;
-    showBoardDie(restingPose, false, playback.diceScale);
+    showBoardDie(restingPose, true, playback.diceScale);
     render();
     await pause(playback, playback.timing.result);
-    if (turnPlayback !== playback || playback.crushed) return;
+    if (turnPlayback !== playback) return;
+    showBoardDie(restingPose, false, playback.diceScale);
+    if (playback.crushed) return;
     const walkRecovery = snapshot.recoveries?.walk ?? [];
     if (walkRecovery.length) {
       await recoverPawns(playback, walkRecovery);
@@ -1134,6 +1138,7 @@ function receiveState(snapshot, mayAnimate) {
   }
   const previous = state;
   state = snapshot;
+  rollDeadline = snapshot.rollAt ? performance.now() + Math.max(0, snapshot.rollAt - snapshot.serverTime) : 0;
   renderPuddles(snapshot.puddles ?? [], mayAnimate && previous?.started && !layoutChanged && !document.hidden);
   const player = state.players[slot];
   if (registration && player) registration.figure = player.figure;
@@ -1144,8 +1149,6 @@ function receiveState(snapshot, mayAnimate) {
   const departed = previous?.players.some((player, index) => player && !snapshot.players[index]);
   if (turnPlayback && (reset || newRoll || departed)) cancelPlayback();
   if (layoutChanged || (previous?.started && !snapshot.started)) pawnHeadings.fill(0);
-  if (snapshot.rolled) rollRequested = false;
-
   if (mayAnimate && newRoll && !document.hidden) {
     presentedState = previous;
     playTurn(previous, snapshot).catch(console.error);
@@ -1154,25 +1157,56 @@ function receiveState(snapshot, mayAnimate) {
   }
 }
 
-function turnMessage(visible) {
-  if (rollRequested) return "Готовим бросок…";
-  if (!turnPlayback) return visible?.log ?? "";
-
-  const { phase, name, roll, stride, landing, event, impactSummary } = turnPlayback;
-  const result = describeRoll(roll, stride);
+function turnMessage({ phase, summary, landing, event }) {
   switch (phase) {
-    case "launch":
-    case "dice": return `${name} бросает кубик…`;
-    case "result": return `Выпало ${result}. ${impactSummary ?? ("Следующая клетка — " + landing + ".")}`;
-    case "recover": return "Фишки восстанавливаются…";
-    case "walk": return `Выпало ${result}. Фишка игрока ${name} идёт на клетку ${landing}.`;
-    case "surprise": return `${name} останавливается на клетке ${event.cell}.`;
-    case "effect": return `Фишки идут к новым клеткам после сюрприза на клетке ${event.cell}.`;
+    case "launch": return "Кубик вылетает на поле.";
+    case "dice": return "Кубик катится по полю.";
+    case "result": return summary.origin === landing
+      ? `Фишка остаётся на клетке ${landing}.`
+      : `Фишка пойдёт с клетки ${summary.origin} на клетку ${landing}.`;
+    case "recover": return "Придавленные фишки встают.";
+    case "walk": return summary.origin === landing ? `Фишка остаётся на клетке ${landing}.` : `Фишка идёт на клетку ${landing}.`;
+    case "surprise": return `Фишка открыла сюрприз на клетке ${event.cell}.`;
+    case "effect": return describeTurnMove(summary);
     case "slip": return turnPlayback.slips.map(slip => slip.message).join(" ");
-    case "blocked": return turnPlayback.blocks.map(({ slot, cell }) =>
-      `Кубик перекрыл игроку ${turnPlayback.players[slot].name} путь на клетку ${cell}.`
+    case "blocked": return turnPlayback.blocks.map(({ slot, from, cell }) =>
+      `Кубик закрыл клетку ${cell}. Фишка игрока ${turnPlayback.players[slot].name} остановилась на клетке ${from}.`
     ).join(" ");
   }
+}
+
+function renderTurnResult(visible) {
+  const summary = turnPlayback?.summary ?? visible?.history[0];
+  const rolling = ["launch", "dice"].includes(turnPlayback?.phase);
+  const title = rolling ? `${summary.name} · бросок` : summary
+    ? `${summary.name} · выпало ${describeRoll(summary.roll, summary.stride)}` : "Первый бросок";
+  setText("turn-result", title);
+  setText("log", turnPlayback ? turnMessage(turnPlayback) : summary ? describeTurnMove(summary) : "Кубик вылетит на поле автоматически.");
+  renderLastSurprise(turnPlayback ? turnPlayback.surprise : visible?.lastSurprise);
+
+  const messages = rolling || !summary ? []
+    : [summary.impact, ...(!turnPlayback ? [summary.blocked, summary.slip] : [])].filter(Boolean);
+  const notes = byId("turn-notes");
+  notes.hidden = !messages.length;
+  const signature = messages.join("\n");
+  if (notes.dataset.messages !== signature) {
+    notes.dataset.messages = signature;
+    notes.replaceChildren(...messages.map(message => element("li", null, message)));
+  }
+  const itemNotice = byId("item-notice");
+  itemNotice.hidden = Boolean(turnPlayback || !visible?.log);
+  setText("item-notice", visible?.log ?? "");
+}
+
+function renderCountdown() {
+  clearTimeout(countdownTimer);
+  const label = byId("roll-countdown");
+  label.hidden = !rollDeadline || !socket.connected || Boolean(turnPlayback);
+  if (label.hidden) return;
+  const remaining = rollDeadline - performance.now();
+  const seconds = Math.ceil(remaining / 1000);
+  setText("roll-countdown", seconds > 0 ? `Автобросок через ${seconds} с` : "Кубик готовится к броску…");
+  if (seconds > 0) countdownTimer = setTimeout(renderCountdown, remaining - (seconds - 1) * 1000 + 15);
 }
 
 function setText(id, value) {
@@ -1232,7 +1266,7 @@ function renderInventory(player, visible, canUse) {
 function render() {
   if (!turnPlayback) presentedState = state;
   const visible = presentedState;
-  const busy = rollRequested || Boolean(turnPlayback);
+  const busy = Boolean(turnPlayback);
   const players = visible?.players ?? initialPlayers;
   const positions = turnPlayback?.positions ?? visible?.positions ?? initialPlayers;
   const reversed = turnPlayback?.reversed ?? Boolean(visible?.reversed);
@@ -1242,12 +1276,11 @@ function render() {
   const isPlayer = Boolean(players[slot]);
   const yourTurn = isPlayer && current === slot;
   const extraThrow = started && !visible.rolled && current === visible.bonusPlayer;
-  const canRoll = isPlayer && socket.connected && started && slot === current && winner === null && !visible.rolled && !busy && !itemPending;
+  const canUseItem = yourTurn && socket.connected && Boolean(visible?.rollAt) && !busy && !itemPending;
   const launching = turnPlayback?.phase === "launch";
-  const dieOnBoard = Boolean(visible?.dicePose || (turnPlayback && !launching));
 
   renderLobby(state?.players ?? initialPlayers, Boolean(state?.started));
-  renderInventory(state?.players[slot], started && winner === null, canRoll);
+  renderInventory(state?.players[slot], started && winner === null, canUseItem);
   byId("match-status").hidden = !started;
   byId("restart").hidden = !isPlayer || !started;
   byId("restart").disabled = !socket.connected || busy;
@@ -1255,38 +1288,32 @@ function render() {
   byId("round").textContent = visible?.round ?? 1;
   byId("route-label").hidden = !reversed;
   const diceEffects = turnPlayback?.diceEffects ?? visible?.diceEffects ?? {};
-  const effects = Object.entries(diceEffectNames).flatMap(([effect, name]) =>
-    diceEffects[effect] ? [`${name} (${diceEffects[effect]})`] : []
-  );
+  const effects = Object.entries(diceEffectNames).flatMap(([effect, name]) => {
+    const remaining = diceEffects[effect];
+    return remaining ? [`${name} — ещё ${remaining} ${remaining === 1 ? "бросок" : "броска"}`] : [];
+  });
   const diceStatus = byId("dice-effects");
   diceStatus.hidden = !effects.length || winner !== null;
-  setText("dice-effects", effects.length ? `Осталось ходов · ${effects.join(" · ")}` : "");
+  setText("dice-effects", effects.join(" · "));
   setText("turn-label", winner !== null
     ? "Победитель — " + visible.winnerName
     : extraThrow && players[current] ? (yourTurn ? "Ваш дополнительный бросок" : "Ещё бросок у игрока " + players[current].name)
-      : started ? (yourTurn ? "Ваш ход" : players[current] ? "Ходит " + players[current].name : "Завершаем ход…")
+      : started ? (yourTurn ? "Ваш ход" : players[current]?.connected === false && !visible.rolled
+        ? `Ждём подключения игрока ${players[current].name}`
+        : players[current] ? "Ходит " + players[current].name : "Завершаем ход…")
         : "Ждём готовности игроков");
+  renderCountdown();
 
   renderBoard(players, positions, turnPlayback ? turnPlayback.event : visible?.lastEvent, turnPlayback?.moving, turnPlayback?.flattened ?? visible?.flattened, reversed, winner);
   renderPlayers(players, positions, started && winner === null ? current : -1, started);
 
-  sideRoll.hidden = !started || dieOnBoard;
-  sideRoll.disabled = !canRoll || dieOnBoard;
+  diceLaunch.hidden = !launching || !turnPlayback.motion;
   if (!turnPlayback) {
     die.dataset.value = visible?.lastRoll ?? 1;
-    showBoardDie(visible?.dicePose, canRoll, visible?.diceScale);
-    showSideDie();
+    showBoardDie(visible?.dicePose, false, visible?.diceScale);
   }
-  boardRoll.disabled = !canRoll || !dieOnBoard || Boolean(diceResize);
-  if (diceGesture?.trigger.disabled) clearDiceAim();
-  const instruction = dieOnBoard
-    ? "Нажмите на кубик на поле или оттяните и отпустите его."
-    : "Нажмите на кубик рядом с полем, чтобы бросить его.";
-  setText("log", turnMessage(visible));
-  setText("roll-instruction", instruction);
-  byId("roll-instruction").hidden = !canRoll;
-  renderLastSurprise(turnPlayback ? turnPlayback.surprise : visible?.lastSurprise);
-  renderRollHistory(visible, started);
+  renderTurnResult(visible);
+  renderRollHistory(visible);
 }
 
 function notify(message) {
@@ -1324,7 +1351,6 @@ function offline() {
   joinPending = false;
   figurePending = undefined;
   itemPending = undefined;
-  rollRequested = false;
   cancelPlayback();
   render();
 }
@@ -1347,7 +1373,6 @@ socket.on("game:joined", info => {
 socket.on("game:state", snapshot => receiveState(snapshot, true));
 socket.on("game:lobby-join", () => playSound("lobby-join"));
 socket.on("game:error", message => {
-  rollRequested = false;
   if (joinPending && slot < 0) registration = undefined;
   joinPending = false;
   render();
@@ -1360,8 +1385,7 @@ for (const type of ["contextmenu", "dragstart"]) {
   });
 }
 site.addEventListener("click", event => {
-  const control = event.target.closest("button:enabled, summary[role=button]");
-  if (control && !control.matches(".die-trigger")) playSound("button-click");
+  if (event.target.closest("button:enabled, summary[role=button]")) playSound("button-click");
 }, { capture: true });
 
 byId("page-title").addEventListener("click", event => {
@@ -1431,59 +1455,6 @@ byId("inventory").addEventListener("click", event => {
   });
 });
 
-function requestRoll(trigger, aim = null) {
-  if (trigger.disabled || rollRequested || turnPlayback || !socket.connected) return;
-  playSound("button-click");
-  rollRequested = true;
-  render();
-  socket.emit("game:roll", aim);
-}
-
-function clearDiceAim() {
-  if (!diceGesture) return;
-  const { trigger, pointerId } = diceGesture;
-  diceGesture = null;
-  trigger.classList.remove("is-aiming");
-  if (trigger.hasPointerCapture(pointerId)) trigger.releasePointerCapture(pointerId);
-}
-
-function beginDiceAim(event) {
-  const trigger = event.currentTarget;
-  if (!event.isPrimary || event.button !== 0 || trigger.disabled || diceGesture) return;
-  diceGesture = { trigger, pointerId: event.pointerId, x: event.clientX, y: event.clientY };
-  trigger.setPointerCapture(event.pointerId);
-  trigger.classList.add("is-aiming");
-}
-
-function aimFromPointer(event) {
-  const dx = diceGesture.x - event.clientX;
-  const dz = diceGesture.y - event.clientY;
-  const distance = Math.hypot(dx, dz);
-  if (distance < 10) return null;
-  const fullPull = Math.max(60, Math.min(155, boardTiles.clientWidth * .23));
-  return { x: dx / distance, z: dz / distance, power: Math.min(1, (distance - 10) / (fullPull - 10)) };
-}
-
-function releaseDiceAim(event) {
-  if (diceGesture?.pointerId !== event.pointerId) return;
-  const aim = aimFromPointer(event);
-  clearDiceAim();
-  requestRoll(event.currentTarget, aim);
-}
-
-function cancelDicePointer(event) {
-  if (diceGesture?.pointerId === event.pointerId) clearDiceAim();
-}
-
-sideRoll.addEventListener("click", () => requestRoll(sideRoll));
-boardRoll.addEventListener("pointerdown", beginDiceAim);
-boardRoll.addEventListener("pointerup", releaseDiceAim);
-boardRoll.addEventListener("pointercancel", cancelDicePointer);
-boardRoll.addEventListener("lostpointercapture", cancelDicePointer);
-boardRoll.addEventListener("click", event => {
-  if (event.detail === 0 && !event.pointerType) requestRoll(boardRoll);
-});
-window.addEventListener("blur", clearDiceAim);
 const restartDialog = byId("restart-dialog");
 byId("restart").addEventListener("click", () => {
   restartDialog.returnValue = "";
@@ -1495,7 +1466,6 @@ restartDialog.addEventListener("close", () => {
 
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) return;
-  clearDiceAim();
   if (!turnPlayback && !diceResize) return;
   cancelDiceResize();
   cancelPlayback();

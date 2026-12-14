@@ -14,7 +14,8 @@ const server = http.createServer(app);
 const io = new Server(server);
 const PORT = Number(process.env.PORT || 5000);
 const HISTORY_LIMIT = 6;
-const TURN_TIMING = { launch: 440, dice: 1900, result: 950, recovery: 540, step: 320, block: 920, surprise: 1000, slip: 720, resize: 520, handoff: 400 };
+const AUTO_ROLL_DELAY = 3600;
+const TURN_TIMING = { launch: 440, dice: 1900, result: 950, recovery: 540, step: 320, face: 160, block: 920, surprise: 1000, slip: 720, resize: 520, handoff: 400 };
 const TURBO_DICE_TIME = 1150;
 const LARGE_DIE_SCALE = 1.55;
 const TINY_DIE_SCALE = .62;
@@ -40,6 +41,7 @@ function initialState(players = Array(maxPlayers).fill(null)) {
     routeChanges: 0,
     nextRouteChange: 1,
     rolled: false,
+    rollAt: null,
     lastRoll: null,
     dicePose: null,
     diceEffectsUntil: { large: 0, tiny: 0, bouncy: 0, turbo: 0, lucky: 0, soft: 0, double: 0 },
@@ -95,13 +97,13 @@ function publicState() {
     items: player.items,
     connected: online.has(player.token)
   }));
-  const { started, positions, puddles, turn, bonusPlayer, round, reversed, rolled, lastRoll, rollFrames, floorSounds, walkBlock, hits, nearMisses, recoveries, lastEvent, slips, lastSurprise, history, log, winner, winnerName } = state;
+  const { started, positions, puddles, turn, bonusPlayer, round, reversed, rolled, rollAt, lastRoll, rollFrames, floorSounds, walkBlock, hits, nearMisses, recoveries, lastEvent, slips, lastSurprise, history, log, winner, winnerName } = state;
   const diceEffects = remainingDiceEffects();
   const diceScale = dieScale(diceEffects);
   const dicePose = resizeDicePose(state.dicePose, diceScale);
   const flattened = state.flattened.map(hitRound => hitRound !== null);
   const timing = { ...TURN_TIMING, dice: state.diceDuration, effect: state.effectDuration };
-  return { boardSize: BOARD_SIZE, started, players, positions, puddles, turn, bonusPlayer, round, reversed, rolled, lastRoll, dicePose, diceScale, diceEffects, rollFrames, floorSounds, walkBlock, hits, nearMisses, flattened, recoveries, lastEvent, slips, lastSurprise, history, log, winner, winnerName, surprises: SURPRISE_CELLS, timing };
+  return { boardSize: BOARD_SIZE, started, players, positions, puddles, turn, bonusPlayer, round, reversed, rolled, rollAt, serverTime: Date.now(), lastRoll, dicePose, diceScale, diceEffects, rollFrames, floorSounds, walkBlock, hits, nearMisses, flattened, recoveries, lastEvent, slips, lastSurprise, history, log, winner, winnerName, surprises: SURPRISE_CELLS, timing };
 }
 
 function startIfReady() {
@@ -112,10 +114,10 @@ function startIfReady() {
 
   state.started = true;
   state.turn = nextOccupiedSlot(state.positions, -1);
-  state.log = "Все готовы. Партия началась!";
   const { name, description, diceEffect, diceTurns } = START_SURPRISE;
   state.diceEffectsUntil[diceEffect] = diceTurns;
   state.lastSurprise = { cell: 0, name, description, moves: [] };
+  scheduleRoll();
 }
 
 function broadcast() {
@@ -125,6 +127,21 @@ function broadcast() {
 function clearTurnTimer() {
   clearTimeout(turnTimer);
   turnTimer = undefined;
+  state.rollAt = null;
+}
+
+function scheduleRoll() {
+  if (turnTimer || !state.started || state.rolled || state.winner !== null) return;
+  const slot = state.turn;
+  const player = state.players[slot];
+  if (!player || !onlinePlayers().has(player.token)) return;
+
+  state.rollAt = Date.now() + AUTO_ROLL_DELAY;
+  turnTimer = setTimeout(() => {
+    clearTurnTimer();
+    if (!onlinePlayers().has(player.token)) return broadcast();
+    rollTurn(slot);
+  }, AUTO_ROLL_DELAY);
 }
 
 function scheduleTurn(origin, landing, firstThrow, next) {
@@ -136,13 +153,14 @@ function scheduleTurn(origin, landing, firstThrow, next) {
   });
   if (state.winner !== null && !recovering.length) return;
   const steps = Math.abs(landing - origin) * TURN_TIMING.step;
+  const facing = (Number(steps > 0) + Number(state.effectDuration > 0)) * TURN_TIMING.face;
   const surprise = state.lastEvent ? TURN_TIMING.surprise : 0;
   const slip = state.slips.length ? TURN_TIMING.slip : 0;
   const recoveryPhases = Object.values(state.recoveries).filter(slots => slots.length).length;
   const blockTime = state.walkBlock || state.lastEvent?.blocks.length ? TURN_TIMING.block : 0;
   const launch = firstThrow ? TURN_TIMING.launch : 0;
   const duration = launch + state.diceDuration + TURN_TIMING.result + steps + surprise +
-    state.effectDuration + blockTime + slip + recoveryPhases * TURN_TIMING.recovery + TURN_TIMING.handoff;
+    state.effectDuration + facing + blockTime + slip + recoveryPhases * TURN_TIMING.recovery + TURN_TIMING.handoff;
   function finishTurn() {
     turnTimer = undefined;
     if (state.winner === null) {
@@ -162,6 +180,7 @@ function scheduleTurn(origin, landing, firstThrow, next) {
       state.walkBlock = null;
       state.nearMisses = [];
       state.slips = [];
+      scheduleRoll();
     }
     broadcast();
   }
@@ -204,7 +223,9 @@ function releasePlayer(token) {
     clearTurnTimer();
     state = initialState(state.players);
   } else if (state.started && state.turn === slot && !state.rolled) {
+    clearTurnTimer();
     state.turn = turnAfterThrow(slot, [], state.positions, state.skipped);
+    scheduleRoll();
   }
   startIfReady();
   broadcast();
@@ -227,18 +248,10 @@ function cleanName(name) {
   return typeof name === "string" ? name.trim().slice(0, 18) || "Игрок" : "Игрок";
 }
 
-function parseAim(payload) {
-  const { x, z, power } = payload ?? {};
-  if (![x, z, power].every(Number.isFinite)) return null;
-  const length = Math.hypot(x, z);
-  if (length < .5 || length > 1.5) return null;
-  return { x: x / length, z: z / length, power: Math.max(0, Math.min(1, power)) };
-}
-
-function rememberTurn(slot, roll, stride, landing, blocks, next) {
-  const entry = { name: state.players[slot].name, roll, landing };
+function rememberTurn(slot, roll, stride, origin, landing, blocks) {
+  const entry = { round: state.round, name: state.players[slot].name, roll, origin, landing, destination: state.positions[slot] };
   if (stride !== roll) entry.stride = stride;
-  if (state.hits.length) entry.impact = impactMessage(slot, state.hits, next);
+  if (state.hits.length) entry.impact = impactMessage(slot, state.hits);
   if (state.slips.length) entry.slip = state.slips.map(slip => slip.message).join(" ");
   if (blocks.length) {
     entry.blocked = blocks.map(({ slot, from, cell }) =>
@@ -259,11 +272,94 @@ function rememberTurn(slot, roll, stride, landing, blocks, next) {
   if (state.history.length > HISTORY_LIMIT) state.history.pop();
 }
 
-function impactMessage(slot, hits, next) {
-  const names = hits.map(hit => state.players[hit.slot].name);
-  if (names.length > 1) return `Кубик придавил фишки игроков ${names.join(", ")}. Следующий ход у игрока ${state.players[next].name}.`;
-  const skipped = hits[0].slot === slot ? "пропускает этот ход" : "пропускает следующий ход";
-  return `Кубик придавил фишку игрока ${names[0]}. ${names[0]} ${skipped}.`;
+function impactMessage(slot, hits) {
+  return hits.map(hit => {
+    const name = state.players[hit.slot].name;
+    const skipped = hit.slot === slot ? "не двигается в этот ход" : "пропускает следующий ход";
+    return `Кубик придавил фишку игрока ${name}. ${name} ${skipped}.`;
+  }).join(" ");
+}
+
+function rollTurn(slot) {
+  const origin = state.positions[slot];
+  const diceEffects = remainingDiceEffects();
+  const { lucky, bouncy, turbo, soft, double } = diceEffects;
+  const roll = randomInt(lucky ? 4 : 1, 7);
+  const stride = double ? roll * 2 : roll;
+  const firstThrow = state.dicePose === null;
+  const direction = state.reversed ? -1 : 1;
+  const intended = clampCell(origin + stride * direction);
+  const target = soft ? null : chooseThrowTarget(state.positions, slot, intended);
+  const pawns = soft ? [] : pawnLocations(state.positions);
+  const { frames, floorSounds, hits, nearMisses } = rollDice(roll, state.dicePose, pawns, null, {
+    target, scale: dieScale(diceEffects), bouncy: Boolean(bouncy), turbo: Boolean(turbo)
+  });
+  const crushed = hits.some(hit => hit.slot === slot);
+  const restingPose = frames.at(-1);
+  const occupied = soft ? null : dieCell(restingPose);
+  const { to: landing, block: walkBlock, slip: walkSlip } =
+    resolveMove(slot, origin, crushed ? origin : intended, occupied, state.puddles);
+  state.lastRoll = roll;
+  state.diceDuration = turbo ? TURBO_DICE_TIME : TURN_TIMING.dice;
+  state.rollFrames = frames;
+  state.floorSounds = floorSounds;
+  state.dicePose = restingPose;
+  state.walkBlock = walkBlock;
+  state.hits = hits;
+  state.nearMisses = nearMisses;
+  for (const hit of hits) state.flattened[hit.slot] = state.round;
+  state.rolled = true;
+  state.positions[slot] = landing;
+  const nextGoal = state.reversed ? FINISH : 0;
+  const canReverse = state.routeChanges < ROUTE_CHANGE_LIMIT && state.round >= state.nextRouteChange &&
+    !state.positions.includes(nextGoal);
+  const canRepeat = state.bonusPlayer !== slot;
+  state.lastEvent = crushed || walkBlock || walkSlip !== null ? null
+    : applySurprise(state.positions, slot, origin, state.reversed, occupied, state.surprises, {
+      canReverse, canRepeat, puddles: state.puddles
+    });
+  if (state.lastEvent?.reverseRoute) {
+    state.reversed = !state.reversed;
+    state.routeChanges += 1;
+    state.nextRouteChange = state.round + ROUTE_CHANGE_COOLDOWN + 1;
+  }
+  const diceEffect = state.lastEvent?.diceEffect;
+  if (diceEffect) activateDiceEffect(diceEffect, state.lastEvent.diceTurns);
+  const effectMoves = state.lastEvent?.moves ?? [];
+  const effectBlocks = state.lastEvent?.blocks ?? [];
+  const walkRecovery = (landing !== origin || walkBlock) && state.flattened[slot] !== null ? [slot] : [];
+  for (const index of walkRecovery) state.flattened[index] = null;
+  const effectSlots = new Set([...effectMoves, ...effectBlocks].map(move => move.slot));
+  const effectRecovery = [...effectSlots].filter(index => state.flattened[index] !== null);
+  for (const index of effectRecovery) state.flattened[index] = null;
+  state.recoveries = { walk: walkRecovery, effect: effectRecovery };
+  const effectDistance = Math.max(0, ...effectMoves.map(({ from, to, direct }) => direct ? 1 : Math.abs(to - from)));
+  state.effectDuration = effectDistance * TURN_TIMING.step;
+  const blocks = walkBlock ? [walkBlock] : effectBlocks;
+  const slips = walkSlip !== null ? [{ slot, cell: walkSlip }] : state.lastEvent?.slips ?? [];
+  state.slips = slips.map(({ slot, cell }) => ({
+    slot, cell,
+    message: `${state.players[slot].name} поскальзывается на клетке ${cell} и пропускает следующий ход.`
+  }));
+  const earnedExtraThrow = state.lastEvent?.extraThrow;
+  const extraThrow = earnedExtraThrow && !slips.some(slip => slip.slot === slot);
+  for (const slip of slips) {
+    if (slip.slot !== slot || !earnedExtraThrow) state.skipped.add(slip.slot);
+  }
+  state.bonusPlayer = extraThrow ? slot : null;
+  const next = turnAfterThrow(slot, hits, state.positions, state.skipped, extraThrow);
+  rememberTurn(slot, roll, stride, origin, landing, blocks);
+  state.log = "";
+
+  const goal = state.reversed ? 0 : FINISH;
+  if (!crushed && state.positions[slot] === goal) {
+    state.winner = slot;
+  } else {
+    state.winner = effectMoves.find(move => move.slot !== slot && move.to === goal)?.slot ?? null;
+  }
+  if (state.winner !== null) state.winnerName = state.players[state.winner].name;
+  scheduleTurn(origin, landing, firstThrow, next);
+  broadcast();
 }
 
 app.use(express.static(path.join(__dirname, "public")));
@@ -318,6 +414,7 @@ io.on("connection", socket => {
     }
     clearReconnectTimer(token);
     startIfReady();
+    scheduleRoll();
     socket.emit("game:joined", { slot, state: publicState(), spectator: false });
     if (previousSlot < 0 && !state.started) io.emit("game:lobby-join");
     broadcast();
@@ -374,99 +471,6 @@ io.on("connection", socket => {
     reply();
   });
 
-  socket.on("game:roll", aim => {
-    const slot = getPlayer(socket);
-    if (slot < 0) return fail(socket, "Сначала подключитесь к игре.");
-    if (state.winner !== null) return fail(socket, "Игра уже закончилась. Начните заново.");
-    if (!state.started) return fail(socket, "Дождитесь, пока все игроки подтвердят готовность.");
-    if (slot !== state.turn) return fail(socket, "Сейчас ход другого игрока.");
-    if (state.rolled) return fail(socket, "Кубик уже брошен. Дождитесь следующего хода.");
-
-    const origin = state.positions[slot];
-    const diceEffects = remainingDiceEffects();
-    const { lucky, bouncy, turbo, soft, double } = diceEffects;
-    const roll = randomInt(lucky ? 4 : 1, 7);
-    const stride = double ? roll * 2 : roll;
-    const firstThrow = state.dicePose === null;
-    const direction = state.reversed ? -1 : 1;
-    const intended = clampCell(origin + stride * direction);
-    const target = soft ? null : chooseThrowTarget(state.positions, slot, intended);
-    const pawns = soft ? [] : pawnLocations(state.positions);
-    const { frames, floorSounds, hits, nearMisses } = rollDice(roll, state.dicePose, pawns, parseAim(aim), {
-      target, scale: dieScale(diceEffects), bouncy: Boolean(bouncy), turbo: Boolean(turbo)
-    });
-    const crushed = hits.some(hit => hit.slot === slot);
-    const restingPose = frames.at(-1);
-    const occupied = soft ? null : dieCell(restingPose);
-    const { to: landing, block: walkBlock, slip: walkSlip } =
-      resolveMove(slot, origin, crushed ? origin : intended, occupied, state.puddles);
-    state.lastRoll = roll;
-    state.diceDuration = turbo ? TURBO_DICE_TIME : TURN_TIMING.dice;
-    state.rollFrames = frames;
-    state.floorSounds = floorSounds;
-    state.dicePose = restingPose;
-    state.walkBlock = walkBlock;
-    state.hits = hits;
-    state.nearMisses = nearMisses;
-    for (const hit of hits) state.flattened[hit.slot] = state.round;
-    state.rolled = true;
-    state.positions[slot] = landing;
-    const nextGoal = state.reversed ? FINISH : 0;
-    const canReverse = state.routeChanges < ROUTE_CHANGE_LIMIT && state.round >= state.nextRouteChange &&
-      !state.positions.includes(nextGoal);
-    const canRepeat = state.bonusPlayer !== slot;
-    state.lastEvent = crushed || walkBlock || walkSlip !== null ? null
-      : applySurprise(state.positions, slot, origin, state.reversed, occupied, state.surprises, {
-        canReverse, canRepeat, puddles: state.puddles
-      });
-    if (state.lastEvent?.reverseRoute) {
-      state.reversed = !state.reversed;
-      state.routeChanges += 1;
-      state.nextRouteChange = state.round + ROUTE_CHANGE_COOLDOWN + 1;
-    }
-    const diceEffect = state.lastEvent?.diceEffect;
-    if (diceEffect) activateDiceEffect(diceEffect, state.lastEvent.diceTurns);
-    const effectMoves = state.lastEvent?.moves ?? [];
-    const effectBlocks = state.lastEvent?.blocks ?? [];
-    const walkRecovery = (landing !== origin || walkBlock) && state.flattened[slot] !== null ? [slot] : [];
-    for (const index of walkRecovery) state.flattened[index] = null;
-    const effectSlots = new Set([...effectMoves, ...effectBlocks].map(move => move.slot));
-    const effectRecovery = [...effectSlots].filter(index => state.flattened[index] !== null);
-    for (const index of effectRecovery) state.flattened[index] = null;
-    state.recoveries = { walk: walkRecovery, effect: effectRecovery };
-    const effectDistance = Math.max(0, ...effectMoves.map(({ from, to, direct }) => direct ? 1 : Math.abs(to - from)));
-    state.effectDuration = effectDistance * TURN_TIMING.step;
-    const blocks = walkBlock ? [walkBlock] : effectBlocks;
-    const slips = walkSlip !== null ? [{ slot, cell: walkSlip }] : state.lastEvent?.slips ?? [];
-    state.slips = slips.map(({ slot, cell }) => ({
-      slot, cell,
-      message: `${state.players[slot].name} поскальзывается на клетке ${cell} и пропускает следующий ход.`
-    }));
-    const earnedExtraThrow = state.lastEvent?.extraThrow;
-    const extraThrow = earnedExtraThrow && !slips.some(slip => slip.slot === slot);
-    for (const slip of slips) {
-      if (slip.slot !== slot || !earnedExtraThrow) state.skipped.add(slip.slot);
-    }
-    state.bonusPlayer = extraThrow ? slot : null;
-    const next = turnAfterThrow(slot, hits, state.positions, state.skipped, extraThrow);
-    rememberTurn(slot, roll, stride, landing, blocks, next);
-    const result = stride === roll ? String(roll) : `${roll} × 2 = ${stride}`;
-    state.log = crushed ? `Выпало ${result}.` : `${state.players[slot].name} выбрасывает ${result} и попадает на клетку ${landing}.`;
-    if (hits.length) state.log += " " + state.history[0].impact;
-    if (blocks.length) state.log += " " + state.history[0].blocked;
-    if (state.slips.length) state.log += " " + state.history[0].slip;
-
-    const goal = state.reversed ? 0 : FINISH;
-    if (!crushed && state.positions[slot] === goal) {
-      state.winner = slot;
-    } else {
-      state.winner = effectMoves.find(move => move.slot !== slot && move.to === goal)?.slot ?? null;
-    }
-    if (state.winner !== null) state.winnerName = state.players[state.winner].name;
-    scheduleTurn(origin, landing, firstThrow, next);
-    broadcast();
-  });
-
   socket.on("game:restart", () => {
     if (getPlayer(socket) < 0) return fail(socket, "Только игрок может перезапустить игру.");
     if (!state.started) return;
@@ -477,7 +481,9 @@ io.on("connection", socket => {
 
   socket.on("disconnect", () => {
     const token = socket.data.token;
-    if (getPlayer(socket) < 0 || [...io.sockets.sockets.values()].some(other => other.data.token === token)) return;
+    const slot = getPlayer(socket);
+    if (slot < 0 || [...io.sockets.sockets.values()].some(other => other.data.token === token)) return;
+    if (state.turn === slot && !state.rolled) clearTurnTimer();
     clearReconnectTimer(token);
     reconnectTimers.set(token, setTimeout(() => releasePlayer(token), RECONNECT_MS));
     broadcast();
