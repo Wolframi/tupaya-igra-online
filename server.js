@@ -1,0 +1,448 @@
+const express = require("express");
+const http = require("node:http");
+const { Server } = require("socket.io");
+const path = require("node:path");
+const { readFileSync } = require("node:fs");
+const { gzipSync } = require("node:zlib");
+const { randomInt } = require("node:crypto");
+const { BOARD_SIZE, FINISH, DICE_EFFECT_TURNS, START_SURPRISE, clampCell, pawnLocations, chooseThrowTarget, dieCell, blockedStep, nextOccupiedSlot, turnAfterThrow, applySurprise, shuffleSurprises } = require("./board-rules");
+const { rollDice, resizeDicePose } = require("./dice-physics");
+const { figures, minPlayers, maxPlayers } = require("./public/game-shared");
+
+const app = express();
+const server = http.createServer(app);
+const io = new Server(server);
+const PORT = Number(process.env.PORT || 5000);
+const HISTORY_LIMIT = 6;
+const TURN_TIMING = { launch: 440, dice: 1900, result: 950, recovery: 540, step: 320, block: 920, surprise: 1000, resize: 520, handoff: 400 };
+const TURBO_DICE_TIME = 1150;
+const LARGE_DIE_SCALE = 1.55;
+const TINY_DIE_SCALE = .62;
+const ROUTE_CHANGE_LIMIT = 2;
+const ROUTE_CHANGE_COOLDOWN = 12;
+const SURPRISE_CELLS = Array.from({ length: FINISH + 1 }, (_, cell) => ({ cell }));
+const RECONNECT_MS = 5000;
+const reconnectTimers = new Map();
+let turnTimer;
+
+function initialState(players = Array(maxPlayers).fill(null)) {
+  return {
+    players: players.map(player => player && { ...player, ready: false }),
+    positions: players.map(player => player ? 0 : null),
+    started: false,
+    skipped: new Set(),
+    turn: null,
+    bonusPlayer: null,
+    round: 1,
+    surprises: shuffleSurprises(),
+    reversed: false,
+    routeChanges: 0,
+    nextRouteChange: 1,
+    rolled: false,
+    lastRoll: null,
+    dicePose: null,
+    diceEffectsUntil: { large: 0, tiny: 0, bouncy: 0, turbo: 0, lucky: 0, soft: 0, double: 0 },
+    diceDuration: TURN_TIMING.dice,
+    rollFrames: null,
+    walkBlock: null,
+    hits: [],
+    nearMisses: [],
+    flattened: Array(maxPlayers).fill(null),
+    recoveries: { walk: [], effect: [] },
+    effectDuration: 0,
+    lastEvent: null,
+    lastSurprise: null,
+    history: [],
+    log: "",
+    winner: null,
+    winnerName: null
+  };
+}
+
+let state = initialState();
+
+function onlinePlayers() {
+  return new Set([...io.sockets.sockets.values()].map(socket => socket.data.token));
+}
+
+function remainingDiceEffects() {
+  // The turn that revealed the surprise may still be playing.
+  return Object.fromEntries(Object.entries(state.diceEffectsUntil).map(([effect, lastRound]) =>
+    [effect, Math.min(DICE_EFFECT_TURNS, Math.max(0, lastRound - state.round + 1))]
+  ));
+}
+
+function dieScale({ large, tiny }) {
+  if (large) return LARGE_DIE_SCALE;
+  return tiny ? TINY_DIE_SCALE : 1;
+}
+
+function activateDiceEffect(effect, turns = DICE_EFFECT_TURNS) {
+  const replaced = { large: "tiny", tiny: "large", bouncy: "turbo", turbo: "bouncy" }[effect];
+  if (replaced) state.diceEffectsUntil[replaced] = 0;
+  state.diceEffectsUntil[effect] = state.round + turns;
+}
+
+function publicState() {
+  const online = onlinePlayers();
+  const players = state.players.map(player => player && ({
+    name: player.name,
+    figure: player.figure,
+    ready: player.ready,
+    connected: online.has(player.token)
+  }));
+  const { started, positions, turn, bonusPlayer, round, reversed, rolled, lastRoll, rollFrames, walkBlock, hits, nearMisses, recoveries, lastEvent, lastSurprise, history, log, winner, winnerName } = state;
+  const diceEffects = remainingDiceEffects();
+  const diceScale = dieScale(diceEffects);
+  const dicePose = resizeDicePose(state.dicePose, diceScale);
+  const flattened = state.flattened.map(hitRound => hitRound !== null);
+  const timing = { ...TURN_TIMING, dice: state.diceDuration, effect: state.effectDuration };
+  return { boardSize: BOARD_SIZE, started, players, positions, turn, bonusPlayer, round, reversed, rolled, lastRoll, dicePose, diceScale, diceEffects, rollFrames, walkBlock, hits, nearMisses, flattened, recoveries, lastEvent, lastSurprise, history, log, winner, winnerName, surprises: SURPRISE_CELLS, timing };
+}
+
+function startIfReady() {
+  if (state.started) return;
+  const players = state.players.filter(Boolean);
+  const online = onlinePlayers();
+  if (players.length < minPlayers || !players.every(player => player.ready && online.has(player.token))) return;
+
+  state.started = true;
+  state.turn = nextOccupiedSlot(state.positions, -1);
+  state.log = "Все готовы. Партия началась!";
+  const { name, description, diceEffect, diceTurns } = START_SURPRISE;
+  state.diceEffectsUntil[diceEffect] = diceTurns;
+  state.lastSurprise = { cell: 0, name, description, moves: [] };
+}
+
+function broadcast() {
+  io.emit("game:state", publicState());
+}
+
+function clearTurnTimer() {
+  clearTimeout(turnTimer);
+  turnTimer = undefined;
+}
+
+function scheduleTurn(origin, landing, firstThrow, next) {
+  clearTurnTimer();
+  const recovering = state.flattened.flatMap((hitRound, slot) => {
+    if (hitRound === null) return [];
+    const shouldRecover = slot === next || (slot !== state.turn && hitRound < state.round);
+    return shouldRecover ? [slot] : [];
+  });
+  if (state.winner !== null && !recovering.length) return;
+  const steps = Math.abs(landing - origin) * TURN_TIMING.step;
+  const surprise = state.lastEvent ? TURN_TIMING.surprise : 0;
+  const recoveryPhases = Object.values(state.recoveries).filter(slots => slots.length).length;
+  const blockTime = state.walkBlock || state.lastEvent?.blocks.length ? TURN_TIMING.block : 0;
+  const launch = firstThrow ? TURN_TIMING.launch : 0;
+  const duration = launch + state.diceDuration + TURN_TIMING.result + steps + surprise +
+    state.effectDuration + blockTime + recoveryPhases * TURN_TIMING.recovery + TURN_TIMING.handoff;
+  function finishTurn() {
+    turnTimer = undefined;
+    if (state.winner === null) {
+      const endingSize = ["large", "tiny"].find(effect => state.diceEffectsUntil[effect] === state.round);
+      if (endingSize) {
+        state.diceEffectsUntil[endingSize] = 0;
+        // Let all clients see the die return to normal size before the next throw.
+        turnTimer = setTimeout(finishTurn, TURN_TIMING.resize + TURN_TIMING.handoff / 4);
+        broadcast();
+        return;
+      }
+      state.turn = state.players[next] ? next : turnAfterThrow(next, [], state.positions, state.skipped);
+      state.round += 1;
+      state.rolled = false;
+      state.rollFrames = null;
+      state.walkBlock = null;
+      state.nearMisses = [];
+    }
+    broadcast();
+  }
+
+  turnTimer = setTimeout(() => {
+    const present = recovering.filter(slot => state.players[slot]);
+    if (!present.length) {
+      finishTurn();
+      return;
+    }
+
+    for (const slot of present) state.flattened[slot] = null;
+    if (state.winner !== null) {
+      finishTurn();
+      return;
+    }
+
+    turnTimer = setTimeout(finishTurn, TURN_TIMING.recovery);
+    broadcast();
+  }, duration);
+}
+
+function clearReconnectTimer(token) {
+  clearTimeout(reconnectTimers.get(token));
+  reconnectTimers.delete(token);
+}
+
+function releasePlayer(token) {
+  clearReconnectTimer(token);
+  const slot = state.players.findIndex(player => player?.token === token);
+  if (slot < 0) return;
+
+  state.players[slot] = null;
+  state.positions[slot] = null;
+  state.flattened[slot] = null;
+  state.skipped.delete(slot);
+  if (state.bonusPlayer === slot) state.bonusPlayer = null;
+  const count = state.players.filter(Boolean).length;
+  if (state.started && count < minPlayers) {
+    clearTurnTimer();
+    state = initialState(state.players);
+  } else if (state.started && state.turn === slot && !state.rolled) {
+    state.turn = turnAfterThrow(slot, [], state.positions, state.skipped);
+  }
+  startIfReady();
+  broadcast();
+}
+
+function fail(socket, message) {
+  socket.emit("game:error", message);
+}
+
+function validFigure(figure) {
+  return typeof figure === "string" && Object.hasOwn(figures, figure);
+}
+
+function getPlayer(socket) {
+  if (!socket.data.token) return -1;
+  return state.players.findIndex(player => player?.token === socket.data.token);
+}
+
+function cleanName(name) {
+  return typeof name === "string" ? name.trim().slice(0, 18) || "Игрок" : "Игрок";
+}
+
+function parseAim(payload) {
+  const { x, z, power } = payload ?? {};
+  if (![x, z, power].every(Number.isFinite)) return null;
+  const length = Math.hypot(x, z);
+  if (length < .5 || length > 1.5) return null;
+  return { x: x / length, z: z / length, power: Math.max(0, Math.min(1, power)) };
+}
+
+function rememberTurn(slot, roll, stride, landing, blocks, next) {
+  const entry = { name: state.players[slot].name, roll, landing };
+  if (stride !== roll) entry.stride = stride;
+  if (state.hits.length) entry.impact = impactMessage(slot, state.hits, next);
+  if (blocks.length) {
+    entry.blocked = blocks.map(({ slot, from, cell }) =>
+      `Кубик мешает игроку ${state.players[slot].name} пройти на клетку ${cell}. Фигурка останавливается на клетке ${from}.`
+    ).join(" ");
+  }
+  const event = state.lastEvent;
+  if (event) {
+    entry.surprise = {
+      cell: event.cell,
+      name: event.name,
+      ...((event.diceEffect || event.reverseRoute || event.extraThrow || event.finish) && { description: event.description }),
+      moves: event.moves.map(({ slot, from, to }) => ({ name: state.players[slot].name, from, to }))
+    };
+  }
+  state.lastSurprise = entry.surprise ?? null;
+  state.history.unshift(entry);
+  if (state.history.length > HISTORY_LIMIT) state.history.pop();
+}
+
+function impactMessage(slot, hits, next) {
+  const names = hits.map(hit => state.players[hit.slot].name);
+  if (names.length > 1) return `Кубик придавил фишки игроков ${names.join(", ")}. Следующий ход у игрока ${state.players[next].name}.`;
+  const skipped = hits[0].slot === slot ? "пропускает этот ход" : "пропускает следующий ход";
+  return `Кубик придавил фишку игрока ${names[0]}. ${names[0]} ${skipped}.`;
+}
+
+app.use(express.static(path.join(__dirname, "public")));
+
+const threeBuild = path.dirname(require.resolve("three"));
+for (const file of ["three.module.js", "three.core.js"]) {
+  const source = readFileSync(path.join(threeBuild, file));
+  const compressed = gzipSync(source);
+  app.get(`/vendor/three/${file}`, (request, response) => {
+    response.type("js").vary("Accept-Encoding");
+    if (request.acceptsEncodings("gzip", "identity") === "gzip") {
+      response.set("Content-Encoding", "gzip").send(compressed);
+    } else {
+      response.send(source);
+    }
+  });
+}
+app.get("/vendor/three/RoundedBoxGeometry.js", (_request, response) => {
+  response.sendFile(require.resolve("three/addons/geometries/RoundedBoxGeometry.js"));
+});
+
+app.get("/health", (_request, response) => response.json({ ok: true, game: "ТУПАЯ ИГРА" }));
+app.post("/game/leave", express.text({ limit: "120b" }), (request, response) => {
+  if (typeof request.body === "string" && request.body.length >= 8) releasePlayer(request.body);
+  response.sendStatus(204);
+});
+
+io.on("connection", socket => {
+  socket.emit("game:state", publicState());
+
+  socket.on("game:join", payload => {
+    const { pageId: token, name, figure } = payload || {};
+    if (typeof token !== "string" || token.length < 8 || token.length > 100) {
+      return fail(socket, "Обновите страницу, чтобы занять место.");
+    }
+    if (socket.data.token && socket.data.token !== token) {
+      return fail(socket, "Этот браузер уже подключён к игре.");
+    }
+
+    socket.data.token = token;
+    const previousSlot = getPlayer(socket);
+    const slot = previousSlot >= 0 ? previousSlot : state.players.indexOf(null);
+    if (slot < 0 || (previousSlot < 0 && state.started)) {
+      socket.emit("game:joined", { slot: -1, state: publicState(), spectator: true });
+      return;
+    }
+
+    if (previousSlot < 0) {
+      if (!validFigure(figure)) return fail(socket, "Выберите фигурку.");
+      state.players[slot] = { token, name: cleanName(name), figure, ready: false };
+      state.positions[slot] = 0;
+    }
+    clearReconnectTimer(token);
+    startIfReady();
+    socket.emit("game:joined", { slot, state: publicState(), spectator: false });
+    broadcast();
+  });
+
+  socket.on("game:figure", (figure, acknowledge) => {
+    const reply = typeof acknowledge === "function" ? acknowledge : message => {
+      if (message) fail(socket, message);
+    };
+    const slot = getPlayer(socket);
+    if (slot < 0 || state.started) return reply("Фигурку можно выбрать в комнате до начала партии.");
+    if (!validFigure(figure)) return reply("Выберите фигурку.");
+
+    const player = state.players[slot];
+    if (player.figure !== figure) {
+      player.figure = figure;
+      player.ready = false;
+      broadcast();
+    }
+    reply();
+  });
+
+  socket.on("game:ready", ready => {
+    const slot = getPlayer(socket);
+    if (slot < 0 || state.started || typeof ready !== "boolean") return;
+    state.players[slot].ready = ready;
+    startIfReady();
+    broadcast();
+  });
+
+  socket.on("game:rename", name => {
+    const slot = getPlayer(socket);
+    if (slot < 0) return;
+    state.players[slot].name = cleanName(name);
+    broadcast();
+  });
+
+  socket.on("game:roll", aim => {
+    const slot = getPlayer(socket);
+    if (slot < 0) return fail(socket, "Сначала подключитесь к игре.");
+    if (state.winner !== null) return fail(socket, "Игра уже закончилась. Начните заново.");
+    if (!state.started) return fail(socket, "Дождитесь, пока все игроки подтвердят готовность.");
+    if (slot !== state.turn) return fail(socket, "Сейчас ход другого игрока.");
+    if (state.rolled) return fail(socket, "Кубик уже брошен. Дождитесь следующего хода.");
+
+    const origin = state.positions[slot];
+    const diceEffects = remainingDiceEffects();
+    const { lucky, bouncy, turbo, soft, double } = diceEffects;
+    const roll = randomInt(lucky ? 4 : 1, 7);
+    const stride = double ? roll * 2 : roll;
+    const firstThrow = state.dicePose === null;
+    const direction = state.reversed ? -1 : 1;
+    const intended = clampCell(origin + stride * direction);
+    const target = soft ? null : chooseThrowTarget(state.positions, slot, intended);
+    const pawns = soft ? [] : pawnLocations(state.positions);
+    const { frames, hits, nearMisses } = rollDice(roll, state.dicePose, pawns, parseAim(aim), {
+      target, scale: dieScale(diceEffects), bouncy: Boolean(bouncy), turbo: Boolean(turbo)
+    });
+    const crushed = hits.some(hit => hit.slot === slot);
+    const restingPose = frames.at(-1);
+    const occupied = soft ? null : dieCell(restingPose);
+    const walkBlock = crushed ? null : blockedStep(slot, origin, intended, occupied);
+    const landing = crushed ? origin : walkBlock?.from ?? intended;
+    state.lastRoll = roll;
+    state.diceDuration = turbo ? TURBO_DICE_TIME : TURN_TIMING.dice;
+    state.rollFrames = frames;
+    state.dicePose = restingPose;
+    state.walkBlock = walkBlock;
+    state.hits = hits;
+    state.nearMisses = nearMisses;
+    for (const hit of hits) state.flattened[hit.slot] = state.round;
+    state.rolled = true;
+    state.positions[slot] = landing;
+    const nextGoal = state.reversed ? FINISH : 0;
+    const canReverse = state.routeChanges < ROUTE_CHANGE_LIMIT && state.round >= state.nextRouteChange &&
+      !state.positions.includes(nextGoal);
+    const canRepeat = state.bonusPlayer !== slot;
+    state.lastEvent = crushed || walkBlock ? null
+      : applySurprise(state.positions, slot, origin, state.reversed, occupied, state.surprises, { canReverse, canRepeat });
+    if (state.lastEvent?.reverseRoute) {
+      state.reversed = !state.reversed;
+      state.routeChanges += 1;
+      state.nextRouteChange = state.round + ROUTE_CHANGE_COOLDOWN + 1;
+    }
+    const diceEffect = state.lastEvent?.diceEffect;
+    if (diceEffect) activateDiceEffect(diceEffect, state.lastEvent.diceTurns);
+    const effectMoves = state.lastEvent?.moves ?? [];
+    const effectBlocks = state.lastEvent?.blocks ?? [];
+    const walkRecovery = (landing !== origin || walkBlock) && state.flattened[slot] !== null ? [slot] : [];
+    for (const index of walkRecovery) state.flattened[index] = null;
+    const effectSlots = new Set([...effectMoves, ...effectBlocks].map(move => move.slot));
+    const effectRecovery = [...effectSlots].filter(index => state.flattened[index] !== null);
+    for (const index of effectRecovery) state.flattened[index] = null;
+    state.recoveries = { walk: walkRecovery, effect: effectRecovery };
+    const effectDistance = Math.max(0, ...effectMoves.map(({ from, to, direct }) => direct ? 1 : Math.abs(to - from)));
+    state.effectDuration = effectDistance * TURN_TIMING.step;
+    const blocks = walkBlock ? [walkBlock] : effectBlocks;
+    const extraThrow = state.lastEvent?.extraThrow;
+    state.bonusPlayer = extraThrow ? slot : null;
+    const next = turnAfterThrow(slot, hits, state.positions, state.skipped, extraThrow);
+    rememberTurn(slot, roll, stride, landing, blocks, next);
+    const result = stride === roll ? String(roll) : `${roll} × 2 = ${stride}`;
+    state.log = crushed ? `Выпало ${result}.` : `${state.players[slot].name} выбрасывает ${result} и попадает на клетку ${landing}.`;
+    if (hits.length) state.log += " " + state.history[0].impact;
+    if (blocks.length) state.log += " " + state.history[0].blocked;
+
+    const goal = state.reversed ? 0 : FINISH;
+    if (!crushed && state.positions[slot] === goal) {
+      state.winner = slot;
+    } else {
+      state.winner = effectMoves.find(move => move.slot !== slot && move.to === goal)?.slot ?? null;
+    }
+    if (state.winner !== null) state.winnerName = state.players[state.winner].name;
+    scheduleTurn(origin, landing, firstThrow, next);
+    broadcast();
+  });
+
+  socket.on("game:restart", () => {
+    if (getPlayer(socket) < 0) return fail(socket, "Только игрок может перезапустить игру.");
+    if (!state.started) return;
+    clearTurnTimer();
+    state = initialState(state.players);
+    broadcast();
+  });
+
+  socket.on("disconnect", () => {
+    const token = socket.data.token;
+    if (getPlayer(socket) < 0 || [...io.sockets.sockets.values()].some(other => other.data.token === token)) return;
+    clearReconnectTimer(token);
+    reconnectTimers.set(token, setTimeout(() => releasePlayer(token), RECONNECT_MS));
+    broadcast();
+  });
+});
+
+server.listen(PORT, "0.0.0.0", () => {
+  console.log(`ТУПАЯ ИГРА запущена: http://localhost:${server.address().port}`);
+});

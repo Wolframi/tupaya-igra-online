@@ -1,0 +1,16 @@
+{
+  "name": "tupaya-igra-online",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Shared real-time board game for 2–6 players",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "cannon-es": "0.20.0",
+    "express": "^4.21.2",
+    "socket.io": "^4.8.1",
+    "three": "0.187.0"
+  }
+}

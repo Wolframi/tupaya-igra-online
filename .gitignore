@@ -1,0 +1,14 @@
+/node_modules/
+/.checks/
+/.serena/
+
+.env
+.env.*
+!.env.example
+*.log
+*.pid
+
+/game-state*.json
+/tupaya-igra-online.zip
+/routes-desktop.png
+/routes-mobile.png

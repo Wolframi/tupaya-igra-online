@@ -1,0 +1,1273 @@
+"use strict";
+
+const byId = id => document.getElementById(id);
+const { figures, maxPlayers, diceEffectNames, pawnLayout } = GameShared;
+let boardSize;
+let lastCell;
+let stops = [];
+const initialPlayers = Array(maxPlayers).fill(null);
+const nameInput = byId("my-name");
+const socket = io({ autoConnect: false });
+let state;
+let slot = -1;
+let joinPending = false;
+let figurePending;
+let toastTimer;
+
+let registration;
+
+const token = crypto.randomUUID?.() ?? Array.from(
+  crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")
+).join("");
+nameInput.value = "";
+
+function element(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function monster(figure) {
+  const image = element("span", "monster");
+  image.dataset.monster = figure;
+  image.setAttribute("aria-hidden", "true");
+  return image;
+}
+
+function renderFigureChoices() {
+  const choices = Object.entries(figures).map(([figure, label]) => {
+    const option = element("label", "figure-option");
+    const radio = element("input");
+    radio.type = "radio";
+    radio.name = "figure";
+    radio.value = figure;
+    radio.setAttribute("aria-label", label);
+    const choice = element("span", "figure-choice");
+    choice.append(monster(figure));
+    option.append(radio, choice);
+    return option;
+  });
+  byId("figures").append(...choices);
+}
+renderFigureChoices();
+
+const boardTiles = byId("trail-stops");
+const boardPieces = Array(maxPlayers).fill(null);
+function columnOf(cell, size) {
+  const band = Math.floor(cell / size);
+  const offset = cell % size;
+  return band % 2 === 0 ? offset : size - 1 - offset;
+}
+
+function createBoard(size) {
+  boardSize = size;
+  lastCell = size ** 2 - 1;
+  const board = byId("board");
+  board.dataset.boardSize = size;
+  board.style.setProperty("--board-size", size);
+  stops = Array.from({ length: lastCell + 1 }, (_, cell) => {
+    const band = Math.floor(cell / size);
+    const column = columnOf(cell, size);
+    const row = size - band;
+    const stop = element("li", "stop surprise");
+    stop.style.gridArea = row + " / " + (column + 1);
+    stop.dataset.cell = cell;
+    if ((row + column) % 2 === 0) stop.classList.add("alternate-tile");
+    stop.append(element("span", "stop-face"), element("span", "stop-number", cell));
+    const label = cell === 0 || cell === lastCell ? element("span", "stop-label") : null;
+    if (label) {
+      const confetti = element("span", "finish-confetti");
+      confetti.setAttribute("aria-hidden", "true");
+      stop.append(label, confetti);
+    }
+    const alert = element("span", "stop-symbol", "?");
+    alert.setAttribute("role", "img");
+    alert.setAttribute("aria-label", "Сюрприз");
+    const pieces = element("div", "stop-pieces");
+    stop.append(alert, pieces);
+    return { stop, pieces, label };
+  });
+  boardTiles.replaceChildren(...stops.map(({ stop }) => stop));
+}
+
+function pointOnCell(cell, [x, y], bounds) {
+  const box = stops[cell].stop.getBoundingClientRect();
+  return {
+    x: (box.left + box.width * x - bounds.left) * 100 / bounds.width,
+    y: (box.top + box.height * y - bounds.top) * 100 / bounds.height
+  };
+}
+
+function createPiece(players, index) {
+  const player = players[index];
+  const piece = element("span", "piece");
+  piece.dataset.figure = player.figure;
+  const description = "Фигурка игрока " + player.name;
+  piece.title = description;
+  piece.setAttribute("role", "img");
+  piece.setAttribute("aria-label", description);
+  piece.append(monster(player.figure), element("span", "squash-frame"));
+  return piece;
+}
+
+function setPieceFlattened(piece, flattened) {
+  const changed = piece.classList.contains("is-crushed") !== flattened;
+  piece.classList.toggle("is-crushed", flattened);
+  if (!changed || !piece.isConnected || reduction.matches || typeof piece.animate !== "function") return;
+  const frame = piece.lastElementChild;
+  for (const animation of frame.getAnimations()) animation.cancel();
+  const poses = [
+    { opacity: 0, transform: "scale(.86, 1.18)", offset: 0 },
+    { opacity: 1, transform: "scale(1)", offset: .37 },
+    { opacity: 1, transform: "scale(1.05, .86)", offset: .57 },
+    { opacity: 0, transform: "scale(1.14, .56)", offset: 1 }
+  ];
+  frame.animate(poses, { duration: flattened ? 225 : 440, direction: flattened ? "normal" : "reverse" });
+}
+
+function renderBoard(players, positions, event, moving, flattened, reversed, winner) {
+  const layout = pawnLayout(positions);
+  stops.forEach(({ stop, label }, cell) => {
+    stop.classList.toggle("arrived", event?.cell === cell);
+    if (label) {
+      const start = cell === (reversed ? lastCell : 0);
+      stop.classList.toggle("start", start);
+      stop.classList.toggle("finish", !start);
+      stop.classList.toggle("route-flipped", Boolean(event?.reverseRoute));
+      stop.classList.toggle("victory", !start && winner !== null);
+      label.textContent = start ? "Старт" : "Финиш";
+    }
+  });
+  players.forEach((player, index) => {
+    if (!player || moving?.has(index)) {
+      boardPieces[index]?.remove();
+      return;
+    }
+    const tile = stops[positions[index]]?.pieces;
+    if (!tile) return;
+    const key = JSON.stringify([player.name, player.figure]);
+    if (boardPieces[index]?.dataset.player !== key) {
+      boardPieces[index]?.remove();
+      boardPieces[index] = createPiece(players, index);
+      boardPieces[index].dataset.player = key;
+    }
+    const piece = boardPieces[index];
+    const { x, y, size } = layout[index];
+    piece.style.left = x * 100 + "%";
+    piece.style.top = y * 100 + "%";
+    piece.style.width = size * 100 + "%";
+    piece.style.zIndex = Math.round(y * 100);
+    setPieceFlattened(piece, Boolean(flattened?.[index]));
+    if (piece.parentNode !== tile) tile.append(piece);
+  });
+}
+
+function renderPlayers(players, positions, active, started) {
+  const rows = players.flatMap((player, index) => {
+    if (!player) return [];
+    const isActive = index === active;
+    const row = element("li", isActive ? "player active" : "player");
+    const avatar = element("span", "player-avatar");
+    avatar.setAttribute("role", "img");
+    avatar.setAttribute("aria-label", figures[player.figure]);
+    avatar.append(monster(player.figure));
+    const name = element("strong", "player-name", player.name);
+    if (slot === index) name.append(" ", element("span", "player-self", "· вы"));
+    row.append(avatar, name);
+
+    if (!player.connected || !started || isActive) {
+      const status = !player.connected ? "Не в сети" : started ? "Ходит" : player.ready ? "Готов к игре" : "Ждём подтверждения";
+      const badge = element("span", "player-status", status);
+      badge.classList.toggle("confirmed", player.connected && (isActive || (!started && player.ready)));
+      row.append(badge);
+    }
+    if (started) row.append(element("span", "position", "Клетка " + positions[index]));
+    return [row];
+  });
+  setText("player-count", `${rows.length} / ${maxPlayers}`);
+  byId("players-empty").hidden = Boolean(rows.length);
+  byId("players").replaceChildren(...rows);
+}
+
+const die = byId("die");
+const sideRoll = byId("side-roll");
+const sideSurface = sideRoll.querySelector(".side-die-surface");
+const sideDie = sideSurface.querySelector(".die");
+sideDie.append(...Array.from(die.children, face => face.cloneNode()));
+const boardRoll = byId("board-roll");
+const boardDice = byId("board-dice");
+const diceStage = byId("dice-stage");
+const dieShadow = byId("die-shadow");
+const diceCanvas = byId("dice-canvas");
+const reduction = matchMedia("(prefers-reduced-motion: reduce)");
+const minimumFearLead = 175;
+const diceView = {
+  slope: .55,
+  groundClearance(height, x, y, z, w, scale) {
+    // Project the beveled collider onto the board normal to find its lowest point.
+    const a = Math.abs(2 * (x * y + z * w));
+    const b = Math.abs(1 - 2 * (x * x + z * z));
+    const c = Math.abs(2 * (y * z - x * w));
+    const reach = .28 * (a + b + c) + .06 * Math.max(a, b, c);
+    return Math.max(0, height - reach * scale);
+  }
+};
+// Point face one straight at the camera before the throw.
+const sideAngle = Math.atan(diceView.slope) / 2;
+const sidePose = [0, 0, 0, Math.sin(sideAngle), 0, 0, Math.cos(sideAngle)];
+sideDie.style.transform = diceTurn(sidePose);
+let preparingDiceScene = false;
+let diceScene;
+let diceResize;
+let lastHistory;
+let rollRequested = false;
+let diceGesture = null;
+let turnPlayback = null;
+let presentedState;
+
+function prepareDiceScene() {
+  if (reduction.matches || preparingDiceScene) return;
+  preparingDiceScene = true;
+  import("./dice-scene.mjs")
+    .then(({ createDiceScene }) => createDiceScene(diceCanvas, diceView.slope))
+    .then(scene => {
+      diceScene = scene;
+      if (!turnPlayback) render();
+    })
+    .catch(() => { preparingDiceScene = false; });
+}
+
+function hidePhysicalDie() {
+  diceCanvas.hidden = true;
+  diceScene?.clearHighlight();
+  diceCanvas.parentElement?.removeAttribute("data-renderer");
+}
+
+function showPhysicalDie(container) {
+  if (diceCanvas.parentElement !== container) {
+    diceCanvas.parentElement?.removeAttribute("data-renderer");
+    container.prepend(diceCanvas);
+  }
+  container.dataset.renderer = "webgl";
+  diceCanvas.hidden = false;
+}
+
+function diceOffset([x, y, z]) {
+  return [x / boardSize, (z - y * diceView.slope) / boardSize];
+}
+
+function restingDiePoint(pose) {
+  const board = boardDice.getBoundingClientRect();
+  const [x, y] = diceOffset(pose);
+  return { x: board.left + board.width * (.5 + x), y: board.top + board.height * (.5 + y) };
+}
+
+function diceTravel([x, y]) {
+  return `translate3d(calc(-50% + var(--dice-area) * ${x}), calc(-50% + var(--dice-area) * ${y}), 0)`;
+}
+
+function diceTurn([, , , x, y, z, w]) {
+  // Convert Cannon's up axis and face orientation to CSS's screen coordinates.
+  const tilt = Math.atan(diceView.slope);
+  const angle = 2 * Math.atan2(Math.hypot(x, y, z), w);
+  return `rotateX(${tilt}rad) rotate3d(${-x}, ${-z}, ${-y}, ${angle}rad) rotateZ(90deg)`;
+}
+
+function placeDice(pose, scale) {
+  const [x, y] = diceOffset(pose);
+  boardDice.style.setProperty("--dice-scale", scale);
+  boardDice.style.setProperty("--die-x", (50 + x * 100) + "%");
+  boardDice.style.setProperty("--die-y", (50 + y * 100) + "%");
+  diceStage.style.transform = diceTravel([x, y]);
+  die.style.transform = diceTurn(pose);
+}
+
+function cancelDiceResize() {
+  const animation = diceResize;
+  diceResize = undefined;
+  animation?.cancel();
+}
+
+function showBoardDie(pose, active = false, scale = 1) {
+  const previousScale = Number(boardDice.style.getPropertyValue("--dice-scale"));
+  const previousTransform = diceStage.style.transform;
+  const resizing = !boardDice.hidden && previousScale > 0 && previousScale !== scale &&
+    !reduction.matches && !document.hidden && typeof diceStage.animate === "function";
+  boardDice.hidden = !pose;
+  if (!pose) {
+    cancelDiceResize();
+    boardDice.removeAttribute("data-active");
+    if (diceCanvas.parentElement === diceStage) hidePhysicalDie();
+    return;
+  }
+  placeDice(pose, scale);
+  if (resizing) {
+    cancelDiceResize();
+    // Both renderers and the shadow inherit the change on their shared stage.
+    const animation = diceStage.animate([
+      { transform: `${previousTransform} scale(${previousScale / scale})` },
+      { transform: `${diceStage.style.transform} scale(1)` }
+    ], { duration: state?.timing?.resize ?? 520, easing: "ease-in-out", fill: "backwards" });
+    diceResize = animation;
+    animation.onfinish = () => {
+      if (diceResize !== animation) return;
+      diceResize = undefined;
+      if (!turnPlayback) render();
+    };
+  }
+  active = active && !diceResize;
+  boardDice.toggleAttribute("data-active", active);
+  if (!reduction.matches && diceScene?.available) {
+    showPhysicalDie(diceStage);
+    if (diceScene.show(pose, active)) return;
+  }
+  hidePhysicalDie();
+}
+
+function showSideDie() {
+  if (!sideRoll.hidden && !reduction.matches && diceScene?.available) {
+    showPhysicalDie(sideSurface);
+    if (diceScene.show(sidePose, false)) return;
+  }
+  if (diceCanvas.parentElement === sideSurface) hidePhysicalDie();
+}
+
+function spinPhysicalDie(playback, container, poses, movement) {
+  showPhysicalDie(container);
+  return diceScene.play(poses, movement, playback.controller.signal).then(completed => {
+    if (!completed && turnPlayback === playback && diceCanvas.parentElement === container) hidePhysicalDie();
+    return completed;
+  });
+}
+
+async function launchDice(playback, frames) {
+  const duration = playback.timing.launch;
+  const source = sideSurface.getBoundingClientRect();
+  if (!playback.motion || !source.width) {
+    await pause(playback, duration);
+    return false;
+  }
+  const [pose, nextPose] = frames;
+  const board = boardTiles.getBoundingClientRect();
+  const [targetX, targetY] = diceOffset(pose);
+  const size = source.width;
+  const x = source.left + source.width / 2;
+  const y = source.top + source.height / 2;
+  const dx = board.left + 2 + (board.width - 4) * (.5 + targetX) - x;
+  const dy = board.top + 2 + (board.height - 4) * (.5 + targetY) - y;
+  const pixelsPerUnit = (board.width - 4) / boardSize;
+  const scale = pixelsPerUnit * .68 / size;
+  const distance = Math.hypot(dx, dy);
+  const lift = Math.min(80, distance * .35);
+  const handoff = pixelsPerUnit * duration * (frames.length - 1) / playback.timing.dice;
+  const driftX = (nextPose[0] - pose[0]) * handoff;
+  const driftY = ((nextPose[2] - pose[2]) - (nextPose[1] - pose[1]) * diceView.slope) * handoff;
+  const carry = Math.min(1, distance / (2 * Math.hypot(driftX, driftY) || 1));
+  // Follow the initial simulated velocity into the board without a long detour.
+  const flight = Array.from({ length: 19 }, (_, index) => {
+    const progress = index / 18;
+    const remaining = 1 - progress;
+    const start = 3 * remaining * remaining * progress;
+    const end = 3 * remaining * progress * progress;
+    const arrival = progress ** 3;
+    const x = start * (dx * .35 - Math.min(35, Math.abs(dy) * .12)) +
+      end * (dx - driftX * carry / 3) + arrival * dx;
+    const y = start * (dy * .35 - lift) + end * (dy - driftY * carry / 3) + arrival * dy;
+    return {
+      transform: `translate3d(${x}px, ${y}px, 0) scale(${1 + (scale - 1) * progress})`
+    };
+  });
+  const flightPoses = [sidePose, pose];
+  const useWebGL = sideSurface.dataset.renderer === "webgl" && diceScene?.available;
+  const options = { duration, fill: "both" };
+  const movement = sideSurface.animate(flight, options);
+  const rotation = sideDie.animate(flightPoses.map(pose => ({ transform: diceTurn(pose) })), options);
+  try {
+    const [, , completed] = await Promise.all([
+      waitForAnimation(playback, movement),
+      waitForAnimation(playback, rotation),
+      useWebGL && spinPhysicalDie(playback, sideSurface, flightPoses, movement)
+    ]);
+    return completed;
+  } finally {
+    movement.cancel();
+    rotation.cancel();
+  }
+}
+
+async function animateDice(playback, frames, useWebGL = true) {
+  const duration = playback.timing.dice - playback.diceDelay;
+  const scale = playback.diceScale;
+  if (!playback.motion) return pause(playback, duration);
+  if (playback.diceDelay) {
+    showBoardDie(frames[0], false, scale);
+    await pause(playback, playback.diceDelay);
+    if (turnPlayback !== playback) return;
+  }
+
+  boardDice.hidden = false;
+  placeDice(frames.at(-1), scale);
+  const samples = frames.length > 1 ? frames : [frames[0], frames[0]];
+  const options = { duration, fill: "backwards" };
+  const movement = diceStage.animate(samples.map(pose => ({ transform: diceTravel(diceOffset(pose)) })), options);
+  const moving = waitForAnimation(playback, movement);
+  const rotating = playFrames(playback, die, samples.map(pose => ({ transform: diceTurn(pose) })), options);
+  const shadow = playFrames(playback, dieShadow, samples.map(([, height, , x, y, z, w]) => {
+    const lift = Math.max(0, height / scale - .34);
+    const gap = diceView.groundClearance(height, x, y, z, w, scale);
+    return {
+      translate: `0 calc(var(--die-size) * ${lift * diceView.slope / .68})`,
+      scale: 1 + gap * .33,
+      opacity: 1 / (1 + gap * 1.8)
+    };
+  }), options);
+  const physical = useWebGL && diceScene?.available;
+  if (!physical) hidePhysicalDie();
+  return Promise.all([
+    moving, rotating, shadow,
+    physical && spinPhysicalDie(playback, diceStage, frames, movement)
+  ]);
+}
+
+function renderRollHistory(visible, ready) {
+  const history = visible?.history ?? [];
+  byId("roll-history").hidden = !ready && !history.length;
+  const rolling = rollRequested || ["launch", "dice"].includes(turnPlayback?.phase);
+  const roll = turnPlayback?.roll ?? visible?.lastRoll ?? history[0]?.roll;
+  const stride = turnPlayback?.stride ?? history[0]?.stride;
+  setText("side-dice-text", rolling ? "Кубик крутится…" :
+    roll ? "Выпало " + describeRoll(roll, stride) : "Кубик ещё не бросали.");
+
+  const signature = JSON.stringify(history);
+  if (signature === lastHistory) return;
+  lastHistory = signature;
+  const list = byId("recent-turns");
+  list.hidden = !history.length;
+  list.replaceChildren(...history.map(({ name, roll, stride, landing, surprise, impact, blocked }) => {
+    const row = element("li", "recent-turn");
+    const number = element("span", "recent-number", roll);
+    number.title = "Выпало " + roll;
+    const detail = element("div");
+    detail.append(element("strong", "recent-name", name), element("span", "recent-cell", " · клетка " + landing));
+    if (stride) detail.append(element("span", "recent-outcome", describeRoll(roll, stride)));
+    if (impact) detail.append(element("span", "recent-outcome", impact));
+    if (blocked) detail.append(element("span", "recent-outcome", blocked));
+    if (surprise) {
+      const effect = element("span", "recent-outcome");
+      effect.append(element("strong", "recent-surprise", surprise.name), " · " + describeSurpriseMoves(surprise));
+      detail.append(effect);
+    }
+    row.append(number, detail);
+    return row;
+  }));
+}
+
+function describeRoll(roll, stride) {
+  return stride ? `${roll} × 2 = ${stride}` : String(roll);
+}
+
+function describeSurpriseMoves(surprise) {
+  if (surprise.description) return surprise.description;
+  if (surprise.reverseRoute) return "Старт и финиш поменялись местами.";
+  if (!surprise.moves.length) return "Фишки остались на месте.";
+  return surprise.moves.map(({ name, from, to }) =>
+    `${name} переходит ${from === undefined ? "" : "с клетки " + from + " "}на клетку ${to}.`
+  ).join(" ");
+}
+
+function renderLastSurprise(surprise) {
+  const note = byId("surprise-note");
+  if (!surprise) {
+    note.hidden = true;
+    return;
+  }
+  setText("surprise-title", `Сюрприз на клетке ${surprise.cell} · ${surprise.name}.`);
+  setText("surprise-outcome", describeSurpriseMoves(surprise));
+  note.hidden = false;
+}
+
+function pawnPoint(cell, placement, bounds) {
+  const tile = stops[cell].pieces.getBoundingClientRect();
+  const x = tile.left + tile.width * placement.x;
+  const y = tile.top + tile.height * placement.y;
+  return {
+    x: (x - bounds.left) * 100 / bounds.width,
+    y: (y - bounds.top) * 100 / bounds.height,
+    width: tile.width * placement.size * 100 / bounds.width
+  };
+}
+
+function pawnFrame(point) {
+  return { left: point.x + "%", top: point.y + "%", width: point.width + "%" };
+}
+
+function walkDetour(start, end, diePoint) {
+  const dx = end.x - start.x;
+  const dy = end.y - start.y;
+  const length = Math.hypot(dx, dy);
+  if (!length) return [];
+  const dieX = diePoint.x - start.x;
+  const dieY = diePoint.y - start.y;
+  const along = (dieX * dx + dieY * dy) / (length * length);
+  const side = (dx * dieY - dy * dieX) / length;
+  const cellSize = 100 / boardSize;
+  const clearance = cellSize * .82;
+  if (along <= .1 || along >= .9 || Math.abs(side) >= clearance) return [];
+
+  const nudge = Math.min(cellSize * .2, (clearance - Math.abs(side)) * .7) * (side < 0 ? -1 : 1);
+  const closest = Math.max(.24, Math.min(.76, along));
+  const edge = cellSize * .22;
+  const withinBoard = coordinate => Math.max(edge, Math.min(100 - edge, coordinate));
+  return [[closest / 2, .35], [closest, 1], [(closest + 1) / 2, .35]].map(([offset, bend]) => ({
+    ...pawnFrame({
+      x: withinBoard(start.x + dx * offset + dy / length * nudge * bend),
+      y: withinBoard(start.y + dy * offset - dx / length * nudge * bend),
+      width: start.width + (end.width - start.width) * offset
+    }),
+    offset
+  }));
+}
+
+function walkFrames(from, to, index, bounds, direct, diePoint) {
+  const start = from[index];
+  const change = to[index] - start;
+  const distance = direct ? 1 : Math.abs(change);
+  const step = direct ? change : Math.sign(change);
+  let startPoint = pawnPoint(start, pawnLayout(from)[index], bounds);
+  const movement = [{ ...pawnFrame(startPoint), offset: 0 }];
+  const sprites = [];
+
+  for (let stride = 0; stride < distance; stride++) {
+    const previous = start + step * stride;
+    const cell = previous + step;
+    const landing = from.slice();
+    landing[index] = cell;
+    const endPoint = pawnPoint(cell, pawnLayout(cell === to[index] ? to : landing)[index], bounds);
+    if (diePoint) {
+      for (const frame of walkDetour(startPoint, endPoint, diePoint)) {
+        movement.push({ ...frame, offset: (stride + frame.offset) / distance });
+      }
+    }
+    movement.push({ ...pawnFrame(endPoint), offset: (stride + 1) / distance });
+    startPoint = endPoint;
+
+    const row = Math.floor(cell / boardSize) - Math.floor(previous / boardSize);
+    const left = row === 0 && columnOf(cell, boardSize) < columnOf(previous, boardSize);
+    const sheet = row > 0 ? "monsters-walk-away.webp" : row < 0 ? "monsters-walk.webp" : "monsters-walk-side.webp";
+    for (let pose = 0; pose < 4; pose++) {
+      sprites.push({
+        backgroundImage: `url("${sheet}")`,
+        backgroundSize: "500% 600%",
+        backgroundPositionX: (pose + 1) * 25 + "%",
+        scale: left ? "-1 1" : "1",
+        offset: (stride + pose / 4) / distance,
+        easing: "steps(1, jump-end)"
+      });
+    }
+  }
+
+  // Hold the final walking pose through the last step.
+  sprites.push({ ...sprites.at(-1), offset: 1 });
+  return { movement, sprites };
+}
+
+function waitForAnimation(playback, animation) {
+  playback.animations.add(animation);
+  return animation.finished.catch(() => {}).finally(() => playback.animations.delete(animation));
+}
+
+function playFrames(playback, node, frames, options) {
+  return waitForAnimation(playback, node.animate(frames, options));
+}
+
+function pause(playback, duration) {
+  return new Promise(resolve => {
+    const signal = playback.controller.signal;
+    if (signal.aborted) return resolve();
+    function done() {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", done);
+      resolve();
+    }
+    const timer = setTimeout(done, duration);
+    signal.addEventListener("abort", done, { once: true });
+  });
+}
+
+function animatePawns(playback, target, duration, { directSlot = null, diePose = null } = {}) {
+  const layer = byId("moving-pieces");
+  const bounds = layer.getBoundingClientRect();
+  if (!playback.motion || !bounds.width || !bounds.height) return pause(playback, duration);
+  const dieCenter = diePose && restingDiePoint(diePose);
+  const diePoint = dieCenter && {
+    x: (dieCenter.x - bounds.left) * 100 / bounds.width,
+    y: (dieCenter.y - bounds.top) * 100 / bounds.height
+  };
+  const from = playback.positions;
+  const startLayout = pawnLayout(from);
+  const endLayout = pawnLayout(target);
+  const distances = from.map((cell, index) => {
+    if (cell === target[index]) return 0;
+    return index === directSlot ? 1 : Math.abs(target[index] - cell);
+  });
+  const longest = Math.max(...distances);
+  const stepDuration = longest ? duration / longest : 0;
+  const moving = playback.players.flatMap((player, index) => {
+    if (!player) return [];
+    const start = startLayout[index];
+    const end = endLayout[index];
+    return distances[index] || start.x !== end.x || start.y !== end.y || start.size !== end.size ? [index] : [];
+  });
+  playback.moving = new Set(moving);
+  render();
+
+  return Promise.all(moving.map(index => {
+    const piece = createPiece(playback.players, index);
+    piece.classList.toggle("is-crushed", playback.flattened[index]);
+    layer.append(piece);
+    const first = pawnPoint(from[index], startLayout[index], bounds);
+    const last = pawnPoint(target[index], endLayout[index], bounds);
+    let frames;
+    let sprites;
+    let easing = "ease-in-out";
+    let moveDuration = stepDuration;
+    let delay = 0;
+    if (distances[index]) {
+      ({ movement: frames, sprites } = walkFrames(from, target, index, bounds, index === directSlot, diePoint));
+      easing = "linear";
+      moveDuration *= distances[index];
+    } else {
+      frames = [pawnFrame(first), pawnFrame(last)];
+      const morePawns = target.filter(cell => cell === target[index]).length > from.filter(cell => cell === from[index]).length;
+      if (morePawns) delay = duration - stepDuration;
+      if (!playback.flattened[index]) {
+        const lean = Math.sign(last.x - first.x) * 9;
+        sprites = [
+          { transform: "none", offset: 0 },
+          { transform: `rotate(${-lean / 2}deg) scale(1.09, .90)`, offset: .19 },
+          { transform: `translateY(-9%) rotate(${lean}deg) scale(.96, 1.05)`, offset: .47 },
+          { transform: "scale(1.08, .93)", offset: .81 },
+          { transform: "none", offset: 1 }
+        ];
+      }
+    }
+    const animations = [playFrames(playback, piece, frames, { duration: moveDuration, delay, fill: "both", easing })];
+    if (sprites && !playback.flattened[index]) {
+      animations.push(playFrames(playback, piece.firstElementChild, sprites, { duration: moveDuration, delay }));
+    }
+    return Promise.all(animations);
+  })).then(() => {
+    if (turnPlayback === playback) layer.replaceChildren();
+  });
+}
+
+function tryMovingDie(playback, piece, { from, cell }, pose) {
+  const row = Math.floor(cell / boardSize) - Math.floor(from / boardSize);
+  const tile = stops[from].pieces.getBoundingClientRect();
+  const pawn = piece.getBoundingClientRect();
+  const originX = pawn.left + pawn.width / 2;
+  const originY = pawn.top + pawn.height / 2;
+  const dieCenter = restingDiePoint(pose);
+  const dx = dieCenter.x - originX;
+  const dy = dieCenter.y - originY;
+  const distance = Math.hypot(dx, dy);
+  const contactGap = tile.width * (row < 0 ? .7 : row > 0 ? .43 : .52);
+  const maximumReach = tile.width * (row > 0 ? .58 : .5);
+  const reach = Math.min(maximumReach, Math.max(tile.width * .08, distance - contactGap));
+  const ratio = reach / Math.max(distance, 1);
+  const marginX = tile.width * .09;
+  const marginY = tile.height * (row > 0 ? .02 : .09);
+  const shiftX = Math.min(tile.right - originX - marginX, Math.max(tile.left - originX + marginX, dx * ratio));
+  const shiftY = Math.min(tile.bottom - originY - marginY, Math.max(tile.top - originY + marginY, dy * ratio));
+  if (Math.hypot(dx - shiftX, dy - shiftY) > contactGap + tile.width * .13) {
+    return pause(playback, playback.timing.block);
+  }
+
+  const left = columnOf(cell, boardSize) < columnOf(from, boardSize);
+  const firstFrame = row > 0 ? 10 : row < 0 ? 15 : left ? 5 : 0;
+  const spriteFrames = [[0, 0], [1, .2], [2, .34], [3, .46], [2, .6], [3, .67], [4, .78], [4, 1]]
+    .map(([frame, offset]) => ({
+      backgroundImage: 'url("monsters-blocked.webp")',
+      backgroundSize: "2000% 600%",
+      backgroundPositionX: (firstFrame + frame) * 100 / 19 + "%",
+      offset,
+      easing: "steps(1, jump-end)"
+    }));
+  const movement = [[0, 0], [.9, .23], [1, .4], [.88, .6], [1, .68], [.4, .83], [0, 1]]
+    .map(([reach, offset]) => ({ translate: `${shiftX * reach}px ${shiftY * reach}px`, offset, easing: "ease-in-out" }));
+  // Use part of the handoff buffer to give the push more time.
+  const options = { duration: playback.timing.block + playback.timing.handoff / 2 };
+  return Promise.all([
+    playFrames(playback, piece, movement, options),
+    playFrames(playback, piece.firstElementChild, spriteFrames, options)
+  ]);
+}
+
+function animateBlocked(playback, blocks, pose) {
+  playback.phase = "blocked";
+  playback.blocks = blocks;
+  render();
+  if (!playback.motion) return pause(playback, playback.timing.block);
+  return Promise.all(blocks.map(block => {
+    const piece = boardPieces[block.slot];
+    return piece?.isConnected ? tryMovingDie(playback, piece, block, pose) : pause(playback, playback.timing.block);
+  }));
+}
+
+function recoverPawns(playback, slots) {
+  for (const slot of slots) playback.flattened[slot] = false;
+  playback.phase = "recover";
+  render();
+  return pause(playback, playback.timing.recovery);
+}
+
+function clearTurnLayers() {
+  byId("moving-pieces").replaceChildren();
+}
+
+function cancelPlayback() {
+  if (!turnPlayback) return;
+  const interrupted = turnPlayback;
+  turnPlayback = null;
+  interrupted.controller.abort();
+  for (const animation of interrupted.animations) animation.cancel();
+  clearTurnLayers();
+}
+
+function animateFear(playback, piece, pose, lead, hit) {
+  const duckAt = hit ? lead * .86 : lead + 30;
+  const releaseAt = lead + 560;
+  const duration = hit ? lead + 155 : releaseAt + 310;
+  const poseTimes = Array.from({ length: 7 }, (_, index) => duckAt * index / 6);
+  if (!hit) poseTimes.push(releaseAt, releaseAt + 110, releaseAt + 230);
+
+  const sprite = piece.firstElementChild;
+  const frames = poseTimes.map((time, index) => ({
+    backgroundImage: 'url("monsters-fear.webp")',
+    backgroundSize: "1000% 600%",
+    backgroundPositionX: index * 100 / 9 + "%",
+    offset: time / duration,
+    easing: "steps(1, jump-end)"
+  }));
+  frames.push({ ...frames.at(-1), offset: 1 });
+  playFrames(playback, sprite, frames, { duration });
+
+  const [x, y] = diceOffset(pose);
+  const board = boardDice.getBoundingClientRect();
+  const bounds = piece.getBoundingClientRect();
+  const dx = bounds.left + bounds.width / 2 - (board.left + board.width * (.5 + x));
+  const dy = bounds.top + bounds.height / 2 - (board.top + board.height * (.5 + y));
+  const distance = Math.max(bounds.width / 2, Math.hypot(dx, dy), 1);
+  const awayX = dx / distance;
+  const awayY = dy / distance;
+  const neutral = { translate: "0 0", rotate: "0deg", scale: "1" };
+  const tucked = {
+    translate: `${awayX * 8}% ${3 + awayY * 4}%`,
+    rotate: `${awayX * 5}deg`,
+    scale: "1.025 .97"
+  };
+  const movement = [
+    { ...neutral, offset: 0, easing: "ease-out" },
+    { translate: `${awayX * 5}% ${awayY * 3 - 3}%`, rotate: `${awayX * 9}deg`,
+      scale: ".98 1.035", offset: duckAt * .32 / duration, easing: "ease-in-out" },
+    { ...tucked, offset: duckAt / duration, easing: "ease-out" }
+  ];
+  if (!hit) {
+    movement.push({ ...tucked, translate: `${awayX * 5}% ${2 + awayY * 3}%`,
+      rotate: `${awayX * 3}deg`, scale: "1.01 .985", offset: releaseAt / duration, easing: "ease-in-out" });
+  }
+  movement.push({ ...neutral, offset: 1 });
+  playFrames(playback, sprite, movement, { duration });
+}
+
+async function reactToDie(playback, rollFrames, { slot, progress, warningProgress = progress }, hit) {
+  const showFear = playback.motion && !playback.flattened[slot];
+  if (!hit && !showFear) return;
+  const duration = playback.timing.dice - playback.diceDelay;
+  const at = playback.diceDelay + duration * progress;
+  const available = duration * (progress - warningProgress);
+  const lead = showFear
+    ? Math.min(at, Math.max(minimumFearLead, Math.min(available, hit ? 260 : 230)))
+    : 0;
+  if (at > lead) await pause(playback, at - lead);
+  if (turnPlayback !== playback) return;
+
+  const piece = boardPieces[slot];
+  if (showFear && piece) {
+    const pose = rollFrames[Math.round(progress * (rollFrames.length - 1))];
+    animateFear(playback, piece, pose, lead, hit);
+  }
+  if (!hit) return;
+
+  if (lead) await pause(playback, lead);
+  if (turnPlayback !== playback) return;
+  playback.flattened[slot] = true;
+  if (boardPieces[slot]) setPieceFlattened(boardPieces[slot], true);
+}
+
+function visibleNearMisses(rollFrames, handledSlots) {
+  const board = boardDice.getBoundingClientRect();
+  const path = rollFrames.map(diceOffset);
+  return boardPieces.flatMap((piece, slot) => {
+    if (!piece?.isConnected || handledSlots.has(slot)) return [];
+
+    const pawn = piece.getBoundingClientRect();
+    const pawnX = (pawn.left + pawn.width / 2 - board.left) / board.width - .5;
+    const pawnY = (pawn.top + pawn.height / 2 - board.top) / board.height - .5;
+    const distances = path.map(([x, y]) => Math.hypot(x - pawnX, y - pawnY));
+    // The projected cube can pass within roughly one tile of the pawn while airborne.
+    let closestDistance = 1.05 / boardSize;
+    let closestFrame = 0;
+    for (let frame = 1; frame < path.length; frame++) {
+      const distance = distances[frame];
+      if (distance < closestDistance && distance < distances[frame - 1]) {
+        closestDistance = distance;
+        closestFrame = frame;
+      }
+    }
+    return closestFrame ? [{ slot, progress: closestFrame / (path.length - 1) }] : [];
+  });
+}
+
+function animateDiceReactions(playback, rollFrames, hits, nearMisses) {
+  if (playback.diceEffects?.soft) return;
+  const handledSlots = new Set([...hits, ...nearMisses].map(({ slot }) => slot));
+  const visibleMisses = playback.motion ? visibleNearMisses(rollFrames, handledSlots) : [];
+  return Promise.all([
+    ...hits.map(hit => reactToDie(playback, rollFrames, hit, true)),
+    ...[...nearMisses, ...visibleMisses].map(miss => reactToDie(playback, rollFrames, miss, false))
+  ]);
+}
+
+async function playTurn(previous, snapshot) {
+  cancelDiceResize();
+  const active = snapshot.turn;
+  const event = snapshot.lastEvent;
+  const landing = previous.positions.slice();
+  landing[active] = snapshot.history[0].landing;
+  const firstThrow = !previous.dicePose;
+  const restingPose = snapshot.rollFrames.at(-1);
+  const playback = {
+    players: snapshot.players,
+    name: snapshot.players[active].name,
+    timing: snapshot.timing,
+    diceScale: previous.diceScale ?? 1,
+    diceEffects: previous.diceEffects,
+    reversed: Boolean(previous.reversed),
+    positions: previous.positions.slice(),
+    landing: landing[active],
+    animations: new Set(),
+    controller: new AbortController(),
+    motion: !reduction.matches && typeof die.animate === "function",
+    moving: new Set(),
+    flattened: previous.flattened.slice(),
+    impactSummary: snapshot.history[0].impact,
+    crushed: snapshot.hits.some(hit => hit.slot === active),
+    phase: firstThrow ? "launch" : "dice",
+    roll: snapshot.lastRoll,
+    stride: snapshot.history[0].stride,
+    event: null
+  };
+  const firstHit = playback.motion ? snapshot.hits.find(hit => !playback.flattened[hit.slot]) : null;
+  const firstImpact = firstHit ? playback.timing.dice * firstHit.progress : playback.timing.dice;
+  // Hold the opening pose for an early hit and fit the roll into the same phase.
+  playback.diceDelay = firstImpact < minimumFearLead && firstHit && firstHit.progress < 1
+    ? (minimumFearLead - firstImpact) / (1 - firstHit.progress)
+    : 0;
+  turnPlayback = playback;
+  render();
+
+  try {
+    let useWebGL = true;
+    if (firstThrow) {
+      useWebGL = await launchDice(playback, snapshot.rollFrames);
+      if (turnPlayback !== playback) return;
+      playback.phase = "dice";
+      sideRoll.hidden = true;
+    }
+    await Promise.all([
+      animateDice(playback, snapshot.rollFrames, useWebGL),
+      animateDiceReactions(playback, snapshot.rollFrames, snapshot.hits, snapshot.nearMisses ?? [])
+    ]);
+    if (turnPlayback !== playback) return;
+    playback.phase = "result";
+    die.dataset.value = playback.roll;
+    showBoardDie(restingPose, false, playback.diceScale);
+    render();
+    await pause(playback, playback.timing.result);
+    if (turnPlayback !== playback || playback.crushed) return;
+    const walkRecovery = snapshot.recoveries?.walk ?? [];
+    if (walkRecovery.length) {
+      await recoverPawns(playback, walkRecovery);
+      if (turnPlayback !== playback) return;
+    }
+    playback.phase = "walk";
+    render();
+    const walkDuration = Math.abs(landing[active] - playback.positions[active]) * playback.timing.step;
+    await animatePawns(playback, landing, walkDuration, { diePose: playback.diceEffects?.soft ? null : restingPose });
+    if (turnPlayback !== playback) return;
+    playback.positions = landing;
+    playback.moving.clear();
+    if (snapshot.walkBlock) {
+      await animateBlocked(playback, [snapshot.walkBlock], restingPose);
+      return;
+    }
+    if (!event) return;
+
+    playback.phase = "surprise";
+    playback.event = event;
+    playback.surprise = snapshot.lastSurprise;
+    playback.reversed = Boolean(snapshot.reversed);
+    if (event.diceEffect) {
+      playback.diceEffects = snapshot.diceEffects;
+      playback.diceScale = snapshot.diceScale ?? 1;
+      showBoardDie(snapshot.dicePose, false, playback.diceScale);
+    }
+    render();
+    await pause(playback, playback.timing.surprise);
+    if (turnPlayback !== playback || (!event.moves.length && !event.blocks?.length)) return;
+
+    const effectRecovery = snapshot.recoveries?.effect ?? [];
+    if (effectRecovery.length) {
+      await recoverPawns(playback, effectRecovery);
+      if (turnPlayback !== playback) return;
+    }
+    playback.phase = "effect";
+    render();
+    const directSlot = event.moves.find(move => move.direct)?.slot;
+    await animatePawns(playback, snapshot.positions, playback.timing.effect, {
+      directSlot,
+      diePose: playback.diceEffects?.soft ? null : snapshot.dicePose
+    });
+    if (turnPlayback !== playback || !event.blocks?.length) return;
+    playback.positions = snapshot.positions;
+    playback.moving.clear();
+    await animateBlocked(playback, event.blocks, snapshot.dicePose);
+  } finally {
+    if (turnPlayback === playback) {
+      turnPlayback = null;
+      clearTurnLayers();
+      render();
+    }
+  }
+}
+
+function receiveState(snapshot, mayAnimate) {
+  const size = snapshot.boardSize ?? 7;
+  const layoutChanged = size !== boardSize;
+  if (layoutChanged) {
+    cancelPlayback();
+    createBoard(size);
+  }
+  const previous = state;
+  state = snapshot;
+  const player = state.players[slot];
+  if (registration && player) registration.figure = player.figure;
+  if (state.started) prepareDiceScene();
+  const sameTurn = previous?.round === snapshot.round;
+  const newRoll = !layoutChanged && sameTurn && !previous.rolled && snapshot.rolled && snapshot.lastRoll;
+  const reset = previous && (snapshot.round < previous.round || (sameTurn && previous.rolled && !snapshot.rolled));
+  const departed = previous?.players.some((player, index) => player && !snapshot.players[index]);
+  if (turnPlayback && (reset || newRoll || departed)) cancelPlayback();
+  if (snapshot.rolled) rollRequested = false;
+
+  if (mayAnimate && newRoll && !document.hidden) {
+    presentedState = previous;
+    playTurn(previous, snapshot).catch(console.error);
+  } else {
+    render();
+  }
+}
+
+function turnMessage(visible) {
+  if (rollRequested) return "Готовим бросок…";
+  if (!turnPlayback) return visible?.log ?? "";
+
+  const { phase, name, roll, stride, landing, event, impactSummary } = turnPlayback;
+  const result = describeRoll(roll, stride);
+  switch (phase) {
+    case "launch":
+    case "dice": return `${name} бросает кубик…`;
+    case "result": return `Выпало ${result}. ${impactSummary ?? ("Следующая клетка — " + landing + ".")}`;
+    case "recover": return "Фишки восстанавливаются…";
+    case "walk": return `Выпало ${result}. Фишка игрока ${name} идёт на клетку ${landing}.`;
+    case "surprise": return `${name} останавливается на клетке ${event.cell}.`;
+    case "effect": return `Фишки идут к новым клеткам после сюрприза на клетке ${event.cell}.`;
+    case "blocked": return turnPlayback.blocks.map(({ slot, cell }) =>
+      `Кубик перекрыл игроку ${turnPlayback.players[slot].name} путь на клетку ${cell}.`
+    ).join(" ");
+  }
+}
+
+function setText(id, value) {
+  const node = byId(id);
+  if (node.textContent !== value) node.textContent = value;
+}
+
+function renderLobby(players, started) {
+  const player = players[slot];
+  const count = players.filter(Boolean).length;
+  const spectator = !player && (started || count === maxPlayers);
+  const readyCount = players.filter(member => member?.connected && member.ready).length;
+  const lobby = byId("lobby");
+  const ready = byId("ready");
+  const joinButton = byId("join");
+  lobby.hidden = Boolean(player && started);
+  byId("join-form").hidden = spectator;
+  byId("join-name").hidden = Boolean(player);
+  joinButton.hidden = Boolean(player);
+  ready.hidden = !player || started;
+  ready.disabled = !socket.connected || joinPending || Boolean(figurePending);
+  ready.classList.toggle("is-ready", Boolean(player?.ready));
+  byId("figure-fieldset").disabled = joinPending || Boolean(player && !socket.connected);
+
+  setText("lobby-title", spectator ? "Вы зритель" : player ? "Подготовка к партии" : "Выберите персонажа");
+  const hint = spectator ? (started ? "Партия уже идёт." : "Все шесть мест заняты.")
+    : player ? `Готовы ${readyCount} из ${count}.` : "";
+  setText("lobby-hint", hint);
+  byId("lobby-hint").hidden = !hint;
+  setText("ready", player?.ready ? "Отменить готовность" : "Подтвердить готовность");
+
+  const radios = byId("join-form").elements.namedItem("figure");
+  const selection = figurePending?.figure ?? player?.figure;
+  if (selection && radios.value !== selection) radios.value = selection;
+  joinButton.disabled = !socket.connected || joinPending || !radios.value;
+}
+
+function render() {
+  if (!turnPlayback) presentedState = state;
+  const visible = presentedState;
+  const busy = rollRequested || Boolean(turnPlayback);
+  const players = visible?.players ?? initialPlayers;
+  const positions = turnPlayback?.positions ?? visible?.positions ?? initialPlayers;
+  const reversed = turnPlayback?.reversed ?? Boolean(visible?.reversed);
+  const current = visible?.turn ?? -1;
+  const started = Boolean(visible?.started);
+  const winner = visible?.winner ?? null;
+  const isPlayer = Boolean(players[slot]);
+  const yourTurn = isPlayer && current === slot;
+  const extraThrow = started && !visible.rolled && current === visible.bonusPlayer;
+  const canRoll = isPlayer && socket.connected && started && slot === current && winner === null && !visible.rolled && !busy;
+  const launching = turnPlayback?.phase === "launch";
+  const dieOnBoard = Boolean(visible?.dicePose || (turnPlayback && !launching));
+
+  renderLobby(state?.players ?? initialPlayers, Boolean(state?.started));
+  byId("match-status").hidden = !started;
+  byId("restart").hidden = !isPlayer || !started;
+  byId("restart").disabled = !socket.connected || busy;
+
+  byId("round").textContent = visible?.round ?? 1;
+  byId("route-label").hidden = !reversed;
+  const diceEffects = turnPlayback?.diceEffects ?? visible?.diceEffects ?? {};
+  const effects = Object.entries(diceEffectNames).flatMap(([effect, name]) =>
+    diceEffects[effect] ? [`${name} (${diceEffects[effect]})`] : []
+  );
+  const diceStatus = byId("dice-effects");
+  diceStatus.hidden = !effects.length || winner !== null;
+  setText("dice-effects", effects.length ? `Осталось ходов · ${effects.join(" · ")}` : "");
+  setText("turn-label", winner !== null
+    ? "Победитель — " + visible.winnerName
+    : extraThrow && players[current] ? (yourTurn ? "Ваш дополнительный бросок" : "Ещё бросок у игрока " + players[current].name)
+      : started ? (yourTurn ? "Ваш ход" : players[current] ? "Ходит " + players[current].name : "Завершаем ход…")
+        : "Ждём готовности игроков");
+
+  renderBoard(players, positions, turnPlayback ? turnPlayback.event : visible?.lastEvent, turnPlayback?.moving, turnPlayback?.flattened ?? visible?.flattened, reversed, winner);
+  renderPlayers(players, positions, started && winner === null ? current : -1, started);
+
+  sideRoll.hidden = !started || dieOnBoard;
+  sideRoll.disabled = !canRoll || dieOnBoard;
+  if (!turnPlayback) {
+    die.dataset.value = visible?.lastRoll ?? 1;
+    showBoardDie(visible?.dicePose, canRoll, visible?.diceScale);
+    showSideDie();
+  }
+  boardRoll.disabled = !canRoll || !dieOnBoard || Boolean(diceResize);
+  if (diceGesture?.trigger.disabled) clearDiceAim();
+  const instruction = dieOnBoard
+    ? "Нажмите на кубик на поле или оттяните и отпустите его."
+    : "Нажмите на кубик рядом с полем, чтобы бросить его.";
+  setText("log", turnMessage(visible));
+  setText("roll-instruction", instruction);
+  byId("roll-instruction").hidden = !canRoll;
+  renderLastSurprise(turnPlayback ? turnPlayback.surprise : visible?.lastSurprise);
+  renderRollHistory(visible, started);
+}
+
+function notify(message) {
+  const toast = byId("toast");
+  toast.textContent = message;
+  toast.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { toast.hidden = true; }, 4200);
+}
+
+function join(name, figure) {
+  joinPending = true;
+  renderLobby(state?.players ?? initialPlayers, Boolean(state?.started));
+  socket.emit("game:join", { name, figure, pageId: token });
+}
+
+socket.on("connect", () => {
+  const status = byId("connection");
+  status.dataset.status = "online";
+  status.hidden = true;
+  if (registration) join(registration.name, registration.figure);
+  else render();
+});
+reduction.addEventListener("change", () => {
+  if (reduction.matches) cancelDiceResize();
+  if (state?.started) prepareDiceScene();
+  if (!turnPlayback) render();
+});
+
+function offline() {
+  const status = byId("connection");
+  status.dataset.status = "offline";
+  status.textContent = "Нет связи";
+  status.hidden = false;
+  joinPending = false;
+  figurePending = undefined;
+  rollRequested = false;
+  cancelPlayback();
+  render();
+}
+socket.on("disconnect", offline);
+socket.on("connect_error", offline);
+
+diceCanvas.addEventListener("webglcontextlost", () => {
+  if (!turnPlayback) render();
+});
+diceCanvas.addEventListener("webglcontextrestored", () => {
+  if (!turnPlayback) render();
+});
+
+socket.on("game:joined", info => {
+  slot = info.slot;
+  joinPending = false;
+  if (slot < 0) registration = undefined;
+  receiveState(info.state, false);
+});
+socket.on("game:state", snapshot => receiveState(snapshot, true));
+socket.on("game:error", message => {
+  rollRequested = false;
+  if (joinPending && slot < 0) registration = undefined;
+  joinPending = false;
+  render();
+  notify(message);
+});
+byId("join-form").addEventListener("submit", event => {
+  event.preventDefault();
+  if (byId("join").disabled || state?.players[slot]) return;
+  const name = nameInput.value.trim() || "Игрок";
+  const figure = new FormData(event.currentTarget).get("figure");
+  registration = { name, figure };
+  join(name, figure);
+});
+byId("figures").addEventListener("change", event => {
+  if (!state?.players[slot]) {
+    byId("join").disabled = !socket.connected || joinPending;
+    return;
+  }
+  if (!socket.connected || joinPending || state.started) return;
+
+  const selection = { figure: event.target.value };
+  figurePending = selection;
+  byId("ready").disabled = true;
+  socket.timeout(5000).emit("game:figure", selection.figure, (error, message) => {
+    if (figurePending !== selection) return;
+    figurePending = undefined;
+    renderLobby(state.players, state.started);
+    if (error || message) notify(message ?? "Сервер не подтвердил выбор персонажа.");
+  });
+});
+byId("ready").addEventListener("click", () => {
+  const player = state?.players[slot];
+  if (player && !state.started) socket.emit("game:ready", !player.ready);
+});
+function requestRoll(trigger, aim = null) {
+  if (trigger.disabled || rollRequested || turnPlayback || !socket.connected) return;
+  rollRequested = true;
+  render();
+  socket.emit("game:roll", aim);
+}
+
+function clearDiceAim() {
+  if (!diceGesture) return;
+  const { trigger, pointerId } = diceGesture;
+  diceGesture = null;
+  trigger.classList.remove("is-aiming");
+  if (trigger.hasPointerCapture(pointerId)) trigger.releasePointerCapture(pointerId);
+}
+
+function beginDiceAim(event) {
+  const trigger = event.currentTarget;
+  if (!event.isPrimary || event.button !== 0 || trigger.disabled || diceGesture) return;
+  diceGesture = { trigger, pointerId: event.pointerId, x: event.clientX, y: event.clientY };
+  trigger.setPointerCapture(event.pointerId);
+  trigger.classList.add("is-aiming");
+}
+
+function aimFromPointer(event) {
+  const dx = diceGesture.x - event.clientX;
+  const dz = diceGesture.y - event.clientY;
+  const distance = Math.hypot(dx, dz);
+  if (distance < 10) return null;
+  const fullPull = Math.max(60, Math.min(155, boardTiles.clientWidth * .23));
+  return { x: dx / distance, z: dz / distance, power: Math.min(1, (distance - 10) / (fullPull - 10)) };
+}
+
+function releaseDiceAim(event) {
+  if (diceGesture?.pointerId !== event.pointerId) return;
+  const aim = aimFromPointer(event);
+  clearDiceAim();
+  requestRoll(event.currentTarget, aim);
+}
+
+function cancelDicePointer(event) {
+  if (diceGesture?.pointerId === event.pointerId) clearDiceAim();
+}
+
+sideRoll.addEventListener("click", () => requestRoll(sideRoll));
+boardRoll.addEventListener("pointerdown", beginDiceAim);
+boardRoll.addEventListener("pointerup", releaseDiceAim);
+boardRoll.addEventListener("pointercancel", cancelDicePointer);
+boardRoll.addEventListener("lostpointercapture", cancelDicePointer);
+boardRoll.addEventListener("contextmenu", event => {
+  if (diceGesture) event.preventDefault();
+});
+boardRoll.addEventListener("click", event => {
+  if (event.detail === 0 && !event.pointerType) requestRoll(boardRoll);
+});
+window.addEventListener("blur", clearDiceAim);
+byId("restart").addEventListener("click", () => {
+  if (confirm("Вернуть всех игроков в комнату подготовки?")) socket.emit("game:restart");
+});
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) return;
+  clearDiceAim();
+  if (!turnPlayback && !diceResize) return;
+  cancelDiceResize();
+  cancelPlayback();
+  render();
+});
+
+window.addEventListener("pagehide", () => {
+  if (slot >= 0 && !navigator.sendBeacon?.("/game/leave", token)) {
+    fetch("/game/leave", { method: "POST", body: token, keepalive: true }).catch(() => {});
+  }
+  registration = undefined;
+  slot = -1;
+  byId("join-form").reset();
+  nameInput.value = "";
+  socket.disconnect();
+});
+
+window.addEventListener("pageshow", event => {
+  if (registration === undefined && !nameInput.matches(":focus")) nameInput.value = "";
+  if (event.persisted) socket.connect();
+});
+
+render();
+socket.connect();

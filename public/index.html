@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="ru" data-theme="clay">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Тупая игра</title>
+  <script src="theme.js"></script>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="clay-themes.css">
+  <link rel="stylesheet" href="clay-board-contours.css">
+  <link rel="prefetch" href="cursors/teal-grabbing.png" as="image" media="(any-pointer: fine) and (forced-colors: none)">
+  <link rel="prefetch" href="cursors/honey-grabbing.png" as="image" media="(any-pointer: fine) and (forced-colors: none)">
+  <link rel="preload" as="image" href="clay-figure-frame-selected.webp">
+  <link rel="preload" as="image" href="monsters-idle.webp">
+  <link rel="preload" as="image" href="monsters-walk.webp">
+  <link rel="preload" as="image" href="monsters-walk-away.webp">
+  <link rel="preload" as="image" href="monsters-walk-side.webp">
+  <link rel="preload" as="image" href="monsters-blocked.webp">
+  <link rel="preload" as="image" href="monsters-fear.webp">
+  <script type="importmap">{"imports":{"three":"/vendor/three/three.module.js"}}</script>
+  <script src="/socket.io/socket.io.js" defer></script>
+  <script src="game-shared.js" defer></script>
+  <script src="game.js" defer></script>
+</head>
+<body>
+  <div class="site shell">
+    <header class="topbar">
+      <h1 class="page-title">Тупая игра</h1>
+      <div class="topbar-tools">
+        <span id="connection" class="connection" role="status">Подключаемся…</span>
+        <details class="theme-picker" id="theme">
+          <summary class="theme-trigger" role="button" aria-label="Цветовая тема: Светлая" aria-controls="theme-options" aria-expanded="false">
+            <span class="theme-dot" aria-hidden="true"></span>
+            <span id="theme-name">Светлая</span>
+          </summary>
+          <div class="theme-options" id="theme-options" role="group" aria-label="Цветовая тема">
+            <button type="button" class="theme-option" data-theme-value="clay" aria-pressed="true">
+              <span class="theme-dot" aria-hidden="true"></span>
+              <span>Светлая</span>
+            </button>
+            <button type="button" class="theme-option" data-theme-value="night" aria-pressed="false">
+              <span class="theme-dot" aria-hidden="true"></span>
+              <span>Тёмная</span>
+            </button>
+          </div>
+        </details>
+      </div>
+    </header>
+
+    <main>
+      <div class="table-layout">
+        <section class="card board-card" aria-labelledby="board-title">
+          <header class="board-head">
+            <h2 id="board-title">Поле позора</h2>
+            <span class="round">Ход <strong id="round">1</strong></span>
+            <p class="caption" id="turn-label" role="status">Ждём игроков</p>
+          </header>
+
+          <div class="board" id="board">
+            <div class="board-art" aria-hidden="true">
+              <!-- Source image row boundaries. Each band follows one row of the game grid. -->
+              <span style="--from: 0; --to: 52"></span>
+              <span style="--from: 52; --to: 178"></span>
+              <span style="--from: 178; --to: 298"></span>
+              <span style="--from: 298; --to: 418"></span>
+              <span style="--from: 418; --to: 538"></span>
+              <span style="--from: 538; --to: 658"></span>
+              <span style="--from: 658; --to: 778"></span>
+              <span style="--from: 778; --to: 899"></span>
+              <span style="--from: 899; --to: 1017"></span>
+              <span style="--from: 1017; --to: 1129"></span>
+              <span style="--from: 1129; --to: 1218"></span>
+              <span style="--from: 1218; --to: 1254"></span>
+            </div>
+            <ol class="trail-stops" id="trail-stops" start="0" aria-label="Маршрут от старта до финиша"></ol>
+            <div class="moving-pieces" id="moving-pieces" aria-hidden="true"></div>
+            <div class="board-dice" id="board-dice" hidden>
+              <div class="dice-stage" id="dice-stage" aria-hidden="true">
+                <canvas class="dice-canvas" id="dice-canvas" hidden></canvas>
+                <span class="die-shadow" id="die-shadow"></span>
+                <div class="dice-bounce" id="dice-bounce">
+                  <div class="dice-camera">
+                    <div class="die" id="die" data-value="1">
+                      <span class="die-face die-one"></span>
+                      <span class="die-face die-two"></span>
+                      <span class="die-face die-three"></span>
+                      <span class="die-face die-four"></span>
+                      <span class="die-face die-five"></span>
+                      <span class="die-face die-six"></span>
+                      <span class="die-core die-core-x"></span>
+                      <span class="die-core die-core-y"></span>
+                      <span class="die-core die-core-z"></span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <button class="die-trigger board-roll" id="board-roll" type="button" aria-label="Подбросить кубик на поле" disabled></button>
+            </div>
+          </div>
+        </section>
+
+        <aside class="side" aria-label="Управление партией">
+          <section class="card match-status" id="match-status" aria-labelledby="match-title" hidden>
+            <h2 id="match-title">Партия</h2>
+            <div class="match-actions" id="controls">
+              <div>
+                <p id="log" class="caption" role="status"></p>
+                <p class="caption" id="route-label" hidden>Финиш на клетке 0. Броски ведут к меньшим номерам.</p>
+                <p class="caption" id="dice-effects" role="status" hidden></p>
+                <p id="roll-instruction" class="caption" hidden></p>
+                <div role="status">
+                  <p class="surprise-note" id="surprise-note" hidden>
+                    <strong id="surprise-title"></strong>
+                    <span id="surprise-outcome"></span>
+                  </p>
+                </div>
+              </div>
+              <button class="die-trigger side-dice-stage" id="side-roll" type="button" aria-label="Бросить кубик на поле" aria-describedby="roll-instruction" disabled hidden>
+                <span class="side-die-surface" aria-hidden="true"><span class="die"></span></span>
+              </button>
+            </div>
+            <button class="text-button restart" id="restart" type="button" hidden>Начать заново</button>
+          </section>
+
+          <section class="card control-card" id="lobby" aria-labelledby="lobby-title">
+            <h2 id="lobby-title">Выберите персонажа</h2>
+            <p class="caption" id="lobby-hint" role="status"></p>
+            <form id="join-form" autocomplete="off">
+              <div class="join-name" id="join-name">
+                <label for="my-name">Ваше имя</label>
+                <input id="my-name" maxlength="18" placeholder="Введите имя" autocomplete="off">
+              </div>
+              <fieldset id="figure-fieldset"><legend>Персонажи</legend><div class="figures" id="figures"></div></fieldset>
+              <button class="button primary full" id="join" disabled>Войти в комнату</button>
+            </form>
+            <button class="button primary full ready-button" id="ready" type="button" hidden>Подтвердить готовность</button>
+          </section>
+
+          <section class="card players-card" aria-labelledby="players-title">
+            <header class="section-head">
+              <h2 id="players-title">Игроки</h2>
+              <span class="round" id="player-count"></span>
+            </header>
+            <p class="caption" id="players-empty">Пока никто не занял место.</p>
+            <ul class="players" id="players"></ul>
+          </section>
+        </aside>
+
+        <section class="card roll-history" id="roll-history" aria-labelledby="history-title" hidden>
+          <h2 id="history-title">Последние ходы</h2>
+          <p id="side-dice-text" class="caption">Кубик ещё не бросали.</p>
+          <ol class="recent-turns" id="recent-turns" aria-label="Недавние броски и сюрпризы" hidden></ol>
+        </section>
+      </div>
+
+    </main>
+  </div>
+  <div class="toast" id="toast" role="status" hidden></div>
+</body>
+</html>
