@@ -190,13 +190,13 @@ function simulateThrow(roll, restingPose, pawns, aim, { random, scale, bouncy, t
   world.addBody(die);
 
   const poses = [];
+  const floorImpacts = [];
   const spinStart = 12;
   let apex = position.y;
   let tick = 0;
   let floorSpeed = 0;
-  let firstLanding = null;
   die.addEventListener("collide", ({ body, contact }) => {
-    if (!firstLanding && body === ground) {
+    if (body === ground) {
       floorSpeed = Math.max(floorSpeed, contact.getImpactVelocityAlongNormal());
     }
   });
@@ -209,8 +209,8 @@ function simulateThrow(roll, restingPose, pawns, aim, { random, scale, bouncy, t
     floorContact.restitution = .31 + landingBounce * impact;
     floorSpeed = 0;
     world.step(step);
-    // Keep the strongest contact point from the first audible landing.
-    if (!firstLanding && floorSpeed >= .45) firstLanding = { tick: tick + 1, speed: floorSpeed };
+    // Keep one sound per landing, even when several corners hit on the same step.
+    if (floorSpeed >= .45) floorImpacts.push({ tick: tick + 1, speed: floorSpeed });
     apex = Math.max(apex, die.position.y);
     if (die.sleepState === Body.SLEEPING) break;
   }
@@ -244,10 +244,10 @@ function simulateThrow(roll, restingPose, pawns, aim, { random, scale, bouncy, t
     return [...center.toArray(), ...orientation.mult(rotation).toArray()].map(value => Math.round(value * 10000) / 10000);
   });
   if (restingPose) frames[0] = restingPose;
-  const floorSounds = firstLanding ? [{
-    progress: Math.min(1, firstLanding.tick / (ticksPerFrame * (frames.length - 1))),
-    volume: Math.min(1, firstLanding.speed / 9)
-  }] : [];
+  const floorSounds = floorImpacts.map(({ tick, speed }) => ({
+    progress: Math.min(1, tick / (ticksPerFrame * (frames.length - 1))),
+    volume: .06 + .94 * Math.min(1, speed / 11) ** 1.35
+  }));
   return { frames, floorSounds, ...pawnReactions(frames, pawns, scale) };
 }
 

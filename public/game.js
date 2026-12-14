@@ -47,7 +47,7 @@ for (const event of ["pointerup", "keydown", "click"]) {
   document.addEventListener(event, enableSound, { capture: true });
 }
 
-async function playSound(name, volume = 1, signal, at = performance.now()) {
+async function playSound(name, { volume = 1, signal, at = performance.now(), rate = 1, maxDuration = Infinity } = {}) {
   if (!audioContext || document.hidden || signal?.aborted) return;
   const buffer = await sounds.get(name);
   if (audioContext.state !== "running") await audioResume;
@@ -56,7 +56,9 @@ async function playSound(name, volume = 1, signal, at = performance.now()) {
   const source = audioContext.createBufferSource();
   const gain = audioContext.createGain();
   source.buffer = buffer;
-  gain.gain.value = volume * soundLevels[name];
+  source.playbackRate.value = rate;
+  const level = volume * soundLevels[name];
+  gain.gain.value = level;
   source.connect(gain).connect(audioContext.destination);
   if (signal) {
     const stop = () => source.stop();
@@ -68,7 +70,14 @@ async function playSound(name, volume = 1, signal, at = performance.now()) {
   const time = output?.performanceTime > 0
     ? output.contextTime + (at - output.performanceTime) / 1000
     : audioContext.currentTime + (at - performance.now()) / 1000;
-  source.start(Math.max(audioContext.currentTime, time));
+  const start = Math.max(audioContext.currentTime, time);
+  source.start(start);
+  if (maxDuration < buffer.duration / rate) {
+    const end = start + maxDuration;
+    gain.gain.setValueAtTime(level, end - Math.min(.008, maxDuration / 2));
+    gain.gain.linearRampToValueAtTime(0, end);
+    source.stop(end);
+  }
 }
 
 function element(tag, className, text) {
@@ -446,8 +455,16 @@ async function launchDice(playback, frames) {
 }
 
 function playDiceSounds(playback, floorSounds, duration, startedAt) {
-  for (const { progress, volume } of floorSounds) {
-    playSound("dice-impact", volume, playback.controller.signal, startedAt + duration * progress);
+  for (const [index, { progress, volume }] of floorSounds.entries()) {
+    const next = floorSounds[index + 1];
+    playSound("dice-impact", {
+      volume,
+      signal: playback.controller.signal,
+      at: startedAt + duration * progress,
+      rate: .9 + .2 * volume + (index % 3 - 1) * .03,
+      // Fade a tap into the next landing instead of layering both samples.
+      maxDuration: next ? duration * (next.progress - progress) / 1000 : Infinity
+    });
   }
 }
 
