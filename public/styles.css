@@ -478,6 +478,8 @@ h2 { margin: 0; font-size: 24px; line-height: 1.12; }
 .stop-pieces .piece { transition: left 240ms ease, top 240ms ease, width 240ms ease; }
 .piece .monster {
   position: relative;
+  background: url("monsters-overhead.webp") var(--monster-column, 0%) var(--monster-row, 0%) / 300% 200% no-repeat;
+  rotate: var(--pawn-heading, 0deg);
   transition: transform 420ms cubic-bezier(.22, 1.48, .42, 1), opacity 200ms ease 85ms;
 }
 .piece::after {
@@ -485,6 +487,7 @@ h2 { margin: 0; font-size: 24px; line-height: 1.12; }
   position: absolute;
   inset: 0;
   background: url("monsters-pressed-overhead.webp") var(--monster-column, 0%) var(--monster-row, 0%) / 300% 200% no-repeat;
+  rotate: var(--pawn-heading, 0deg);
   opacity: 0;
   transform: scale(.82);
   transition: transform 230ms ease, opacity 170ms ease;
@@ -509,12 +512,16 @@ h2 { margin: 0; font-size: 24px; line-height: 1.12; }
   display: block;
   width: 100%;
   aspect-ratio: 1;
-  background: url("monsters-overhead.webp") var(--monster-column, 0%) var(--monster-row, 0%) / 300% 200% no-repeat;
+  background: url("monsters-walk.webp") 0 var(--portrait-row, 0%) / 500% 600% no-repeat;
 }
-:is([data-monster="red"], .piece[data-figure="red"], [data-monster="teal"], .piece[data-figure="teal"]) { --monster-column: 50%; }
-:is([data-monster="yellow"], .piece[data-figure="yellow"], [data-monster="orange"], .piece[data-figure="orange"]) { --monster-column: 100%; }
-:is([data-monster="green"], .piece[data-figure="green"], [data-monster="teal"], .piece[data-figure="teal"],
-    [data-monster="orange"], .piece[data-figure="orange"]) { --monster-row: 100%; }
+.monster[data-monster="red"] { --portrait-row: 20%; }
+.monster[data-monster="yellow"] { --portrait-row: 40%; }
+.monster[data-monster="green"] { --portrait-row: 60%; }
+.monster[data-monster="teal"] { --portrait-row: 80%; }
+.monster[data-monster="orange"] { --portrait-row: 100%; }
+.piece:is([data-figure="red"], [data-figure="teal"]) { --monster-column: 50%; }
+.piece:is([data-figure="yellow"], [data-figure="orange"]) { --monster-column: 100%; }
+.piece:is([data-figure="green"], [data-figure="teal"], [data-figure="orange"]) { --monster-row: 100%; }
 
 .restart { display: block; margin: 13px 0 0 auto; }
 .text-button { max-width: 100%; padding: 3px 0; color: var(--accent); border: 0; background: transparent; text-decoration: underline; text-underline-offset: 3px; }

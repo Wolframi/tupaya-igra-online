@@ -125,6 +125,7 @@ renderFigureChoices();
 
 const boardTiles = byId("trail-stops");
 const boardPieces = Array(maxPlayers).fill(null);
+const pawnHeadings = Array(maxPlayers).fill(0);
 function columnOf(cell, size) {
   const band = Math.floor(cell / size);
   const offset = cell % size;
@@ -198,6 +199,7 @@ function createPiece(players, index) {
   const player = players[index];
   const piece = element("span", "piece");
   piece.dataset.figure = player.figure;
+  piece.style.setProperty("--pawn-heading", `${pawnHeadings[index]}deg`);
   const description = "Фигурка игрока " + player.name;
   piece.title = description;
   piece.setAttribute("role", "img");
@@ -221,6 +223,7 @@ function renderBoard(players, positions, event, moving, flattened, reversed, win
   players.forEach((player, index) => {
     if (!player || moving?.has(index)) {
       boardPieces[index]?.remove();
+      if (!player) pawnHeadings[index] = 0;
       return;
     }
     const tile = stops[positions[index]]?.pieces;
@@ -237,6 +240,7 @@ function renderBoard(players, positions, event, moving, flattened, reversed, win
     piece.style.top = y * 100 + "%";
     piece.style.width = size * 100 + "%";
     piece.style.zIndex = Math.round(y * 100);
+    piece.style.setProperty("--pawn-heading", `${pawnHeadings[index]}deg`);
     piece.classList.toggle("is-crushed", Boolean(flattened?.[index]));
     if (piece.parentNode !== tile) tile.append(piece);
   });
@@ -636,11 +640,19 @@ function walkDetour(start, end, diePoint) {
   }));
 }
 
+function pawnHeading(from, to) {
+  const dx = columnOf(to, boardSize) - columnOf(from, boardSize);
+  const dy = Math.floor(from / boardSize) - Math.floor(to / boardSize);
+  // The sprites face toward the bottom edge at zero degrees.
+  return Math.atan2(-dx, dy) * 180 / Math.PI;
+}
+
 function walkFrames(from, to, index, bounds, direct, diePoint) {
   const start = from[index];
   const change = to[index] - start;
   const distance = direct ? 1 : Math.abs(change);
   const step = direct ? change : Math.sign(change);
+  let heading = pawnHeadings[index];
   let startPoint = pawnPoint(start, pawnLayout(from)[index], bounds);
   const movement = [{ ...pawnFrame(startPoint), offset: 0 }];
   const sprites = [];
@@ -649,7 +661,8 @@ function walkFrames(from, to, index, bounds, direct, diePoint) {
   const stepRight = 'url("monsters-step-right.webp")';
 
   for (let stride = 0; stride < distance; stride++) {
-    const cell = start + step * (stride + 1);
+    const previous = start + step * stride;
+    const cell = previous + step;
     const landing = from.slice();
     landing[index] = cell;
     const endPoint = pawnPoint(cell, pawnLayout(cell === to[index] ? to : landing)[index], bounds);
@@ -659,22 +672,24 @@ function walkFrames(from, to, index, bounds, direct, diePoint) {
       }
     }
     movement.push({ ...pawnFrame(endPoint), offset: (stride + 1) / distance });
-    const dx = endPoint.x - startPoint.x;
-    const dy = endPoint.y - startPoint.y;
     startPoint = endPoint;
-    const length = Math.hypot(dx, dy) || 1;
-    const lean = 7 * dx / length;
-    const sway = 4 * dy / length;
+
+    const next = pawnHeading(previous, cell);
+    const original = `${heading}deg`;
+    // Choose the closest equivalent angle so each pivot takes the shorter route.
+    heading = next + 360 * Math.round((heading - next) / 360);
+    const rotate = `${heading}deg`;
     sprites.push(
-      { backgroundImage: ready, transform: "none", offset: stride / distance, easing: "ease-out" },
-      { backgroundImage: stepLeft, transform: `translateX(${sway}%) rotate(${lean - 5}deg) scale(1.06)`, offset: (stride + .25) / distance, easing: "ease-in" },
-      { backgroundImage: ready, transform: "none", offset: (stride + .5) / distance, easing: "ease-out" },
-      { backgroundImage: stepRight, transform: `translateX(${-sway}%) rotate(${lean + 5}deg) scale(1.06)`, offset: (stride + .75) / distance, easing: "ease-in" }
+      { backgroundImage: ready, rotate: original, transform: "none", offset: stride / distance, easing: "ease-out" },
+      { backgroundImage: ready, rotate, transform: "none", offset: (stride + .14) / distance, easing: "ease-out" },
+      { backgroundImage: stepLeft, rotate, transform: "rotate(-4deg) scale(1.04)", offset: (stride + .29) / distance, easing: "ease-in" },
+      { backgroundImage: ready, rotate, transform: "none", offset: (stride + .52) / distance, easing: "ease-out" },
+      { backgroundImage: stepRight, rotate, transform: "rotate(4deg) scale(1.04)", offset: (stride + .77) / distance, easing: "ease-in" }
     );
   }
 
-  sprites.push({ backgroundImage: ready, transform: "none", offset: 1 });
-  return { movement, sprites };
+  sprites.push({ backgroundImage: ready, rotate: `${heading}deg`, transform: "none", offset: 1 });
+  return { movement, sprites, heading };
 }
 
 function waitForAnimation(playback, animation) {
@@ -703,9 +718,15 @@ function pause(playback, duration) {
 async function animatePawns(playback, target, duration, { directSlot = null, diePose = null, slips = [] } = {}) {
   const layer = byId("moving-pieces");
   const bounds = layer.getBoundingClientRect();
+  const from = playback.positions;
+  const previousStep = index => index === directSlot ? from[index] : target[index] - Math.sign(target[index] - from[index]);
   if (!playback.motion || !bounds.width || !bounds.height) {
     await pause(playback, duration);
-    if (turnPlayback !== playback || !slips.length) return;
+    if (turnPlayback !== playback) return;
+    target.forEach((cell, index) => {
+      if (cell !== null && cell !== from[index]) pawnHeadings[index] = pawnHeading(previousStep(index), cell);
+    });
+    if (!slips.length) return;
     playback.positions = target;
     return Promise.all(slips.map(slip => animateSlip(playback, slip)));
   }
@@ -714,7 +735,6 @@ async function animatePawns(playback, target, duration, { directSlot = null, die
     x: (dieCenter.x - bounds.left) * 100 / bounds.width,
     y: (dieCenter.y - bounds.top) * 100 / bounds.height
   };
-  const from = playback.positions;
   const startLayout = pawnLayout(from);
   const endLayout = pawnLayout(target);
   const distances = from.map((cell, index) => {
@@ -740,11 +760,12 @@ async function animatePawns(playback, target, duration, { directSlot = null, die
     const last = pawnPoint(target[index], endLayout[index], bounds);
     let frames;
     let sprites;
+    let heading = pawnHeadings[index];
     let easing = "ease-in-out";
     let moveDuration = stepDuration;
     let delay = 0;
     if (distances[index]) {
-      ({ movement: frames, sprites } = walkFrames(from, target, index, bounds, index === directSlot, diePoint));
+      ({ movement: frames, sprites, heading } = walkFrames(from, target, index, bounds, index === directSlot, diePoint));
       easing = "linear";
       moveDuration *= distances[index];
     } else {
@@ -767,11 +788,11 @@ async function animatePawns(playback, target, duration, { directSlot = null, die
       animations.push(playFrames(playback, piece.firstElementChild, sprites, { duration: moveDuration, delay }));
     }
     await Promise.all(animations);
+    if (turnPlayback !== playback) return;
+    pawnHeadings[index] = heading;
+    piece.style.setProperty("--pawn-heading", `${heading}deg`);
     const slip = slips.find(entry => entry.slot === index);
-    if (slip && turnPlayback === playback) {
-      const previous = index === directSlot ? from[index] : target[index] - Math.sign(target[index] - from[index]);
-      await animateSlip(playback, slip, piece.firstElementChild, previous);
-    }
+    if (slip) await animateSlip(playback, slip, piece.firstElementChild, previousStep(index));
   }));
   if (turnPlayback === playback) layer.replaceChildren();
 }
@@ -860,15 +881,15 @@ function animateFear(playback, piece, pose, lead, hit) {
   const distance = Math.max(bounds.width / 2, Math.hypot(dx, dy), 1);
   const awayX = dx / distance;
   const awayY = dy / distance;
-  const neutral = { translate: "0 0", rotate: "0deg", scale: "1" };
+  const neutral = { translate: "0 0", rotate: "var(--pawn-heading)", scale: "1" };
   const tucked = {
     translate: `${awayX * 8}% ${awayY * 8}%`,
-    rotate: `${awayX * 5}deg`,
+    rotate: `calc(var(--pawn-heading) + ${awayX * 5}deg)`,
     scale: ".87"
   };
   const movement = [
     { ...neutral, offset: 0, easing: "ease-out" },
-    { translate: `${awayX * 5}% ${awayY * 3 - 3}%`, rotate: `${awayX * 9}deg`,
+    { translate: `${awayX * 5}% ${awayY * 3 - 3}%`, rotate: `calc(var(--pawn-heading) + ${awayX * 9}deg)`,
       scale: "1.12", offset: duckAt * .32 / duration, easing: "ease-in-out" },
     { ...tucked, offset: duckAt / duration, easing: "ease-out" }
   ];
@@ -988,7 +1009,7 @@ async function animateSlip(playback, slip, sprite, previous) {
   const distance = Math.hypot(dx, dy) || 1;
   const slide = (amount, tilt, scale) => ({
     translate: `${dx * amount / distance}% ${dy * amount / distance}%`,
-    rotate: `${tilt * (dx < 0 ? -1 : 1)}deg`,
+    rotate: `calc(var(--pawn-heading) + ${tilt * (dx < 0 ? -1 : 1)}deg)`,
     scale
   });
   const splash = element("span", "puddle-splash");
@@ -1122,6 +1143,7 @@ function receiveState(snapshot, mayAnimate) {
   const reset = previous && (snapshot.round < previous.round || (sameTurn && previous.rolled && !snapshot.rolled));
   const departed = previous?.players.some((player, index) => player && !snapshot.players[index]);
   if (turnPlayback && (reset || newRoll || departed)) cancelPlayback();
+  if (layoutChanged || (previous?.started && !snapshot.started)) pawnHeadings.fill(0);
   if (snapshot.rolled) rollRequested = false;
 
   if (mayAnimate && newRoll && !document.hidden) {
