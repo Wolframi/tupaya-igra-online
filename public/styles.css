@@ -439,11 +439,17 @@ h2 { margin: 0; font-size: 24px; line-height: 1.12; }
 }
 .water-puddle {
   position: absolute;
-  inset: 20% 1% -12%;
+  inset: 2%;
   z-index: 2;
   pointer-events: none;
-  background: url("water-spill-frames.webp") 100% 100% / 200% 200% no-repeat;
-  filter: brightness(1.13) drop-shadow(0 1px 0 #154a5c) drop-shadow(0 0 1px #e4ffffa6);
+  background: url("puddle-overhead.webp") 0 100% / 300% 200% no-repeat;
+}
+.puddle-splash {
+  position: absolute;
+  z-index: 1;
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+  background: url("puddle-overhead.webp") 50% 100% / 300% 200% no-repeat;
 }
 .stop-pieces {
   position: absolute;
@@ -462,64 +468,40 @@ h2 { margin: 0; font-size: 24px; line-height: 1.12; }
 .piece::before {
   content: "";
   position: absolute;
-  inset: auto 6% 1%;
-  height: 16%;
-  background: radial-gradient(ellipse, #2418139e 5%, #24181370 31%, #24181330 54%, transparent 73%);
-  transform: scaleX(.78);
+  inset: 13% 6% 5% 13%;
+  background: radial-gradient(ellipse, #241813a8 20%, #24181359 48%, transparent 73%);
   transition: transform 230ms ease-out;
 }
 .piece.is-crushed::before {
-  transform: translateY(-20%) scale(calc(1.12 * var(--squash-width, 1)), .72);
+  transform: scale(.91);
 }
 .stop-pieces .piece { transition: left 240ms ease, top 240ms ease, width 240ms ease; }
 .piece .monster {
-  transform-origin: 50% 88%;
-  transition: transform 510ms cubic-bezier(.22, 1.48, .42, 1), opacity 225ms ease 205ms;
-}
-.squash-frame {
-  position: absolute;
-  inset: var(--transition-top, 3%) -4% auto;
-  height: 91%;
-  background: url("monsters-squash-transition.webp") var(--squash-x, 0%) var(--squash-y, 0%) / 200% 300% no-repeat;
-  opacity: 0;
-  scale: var(--squash-width, 1) var(--squash-height, 1);
-  transition: scale 160ms ease;
-  transform-origin: 50% var(--transition-origin, 93%);
+  position: relative;
+  transition: transform 420ms cubic-bezier(.22, 1.48, .42, 1), opacity 200ms ease 85ms;
 }
 .piece::after {
   content: "";
   position: absolute;
-  inset: var(--squash-top, 24%) -4% auto;
-  height: 78%;
-  background: url("monsters-squashed.webp") var(--squash-x, 0%) var(--squash-y, 0%) / 200% 300% no-repeat;
+  inset: 0;
+  background: url("monsters-pressed-overhead.webp") var(--monster-column, 0%) var(--monster-row, 0%) / 300% 200% no-repeat;
   opacity: 0;
-  scale: var(--squash-width, 1) var(--squash-height, 1);
-  transform: scale(.66, .72);
-  transform-origin: 50% var(--squash-origin, 82%);
-  transition: transform 360ms ease-in, opacity 200ms ease-in 45ms, scale 160ms ease;
+  transform: scale(.82);
+  transition: transform 230ms ease, opacity 170ms ease;
 }
-.piece[data-figure="red"], .piece[data-figure="green"], .piece[data-figure="orange"] { --squash-x: 100%; }
-.piece[data-figure="yellow"], .piece[data-figure="green"] {
-  --squash-y: 50%;
-  --squash-top: 32.5%;
-  --squash-origin: 71%;
-  --transition-top: 20%;
-  --transition-origin: 75%;
-}
-.piece[data-figure="teal"], .piece[data-figure="orange"] { --squash-y: 100%; }
 .piece.is-crushed .monster {
   opacity: 0;
-  transform: scale(1.24, .25);
-  transition: transform 210ms cubic-bezier(.24, .7, .45, 1), opacity 78ms ease 43ms;
+  transform: scale(.85);
+  transition: transform 180ms ease-in, opacity 120ms ease 40ms;
 }
 .piece.is-crushed::after {
   opacity: 1;
   transform: scale(1);
-  transition: transform 155ms cubic-bezier(.16, 1.34, .42, 1) 105ms, opacity 110ms ease 118ms, scale 160ms ease;
+  transition: transform 150ms cubic-bezier(.16, 1.34, .42, 1) 65ms, opacity 120ms ease 45ms;
 }
 @media (prefers-reduced-motion: reduce) {
   .stop-pieces .piece, .piece::before,
-  .piece .monster, .piece.is-crushed .monster, .squash-frame,
+  .piece .monster, .piece.is-crushed .monster,
   .piece::after, .piece.is-crushed::after { transition: none; }
 }
 
@@ -527,19 +509,12 @@ h2 { margin: 0; font-size: 24px; line-height: 1.12; }
   display: block;
   width: 100%;
   aspect-ratio: 1;
-  background: url("monsters-walk.webp") 0 var(--walk-row) / 500% 600% no-repeat;
+  background: url("monsters-overhead.webp") var(--monster-column, 0%) var(--monster-row, 0%) / 300% 200% no-repeat;
 }
-.piece .monster {
-  position: relative;
-  background-image: url("monsters-idle.webp");
-  background-size: 100% 600%;
-}
-.monster[data-monster="blue"] { --walk-row: 0%; }
-.monster[data-monster="red"] { --walk-row: 20%; }
-.monster[data-monster="yellow"] { --walk-row: 40%; }
-.monster[data-monster="green"] { --walk-row: 60%; }
-.monster[data-monster="teal"] { --walk-row: 80%; }
-.monster[data-monster="orange"] { --walk-row: 100%; }
+:is([data-monster="red"], .piece[data-figure="red"], [data-monster="teal"], .piece[data-figure="teal"]) { --monster-column: 50%; }
+:is([data-monster="yellow"], .piece[data-figure="yellow"], [data-monster="orange"], .piece[data-figure="orange"]) { --monster-column: 100%; }
+:is([data-monster="green"], .piece[data-figure="green"], [data-monster="teal"], .piece[data-figure="teal"],
+    [data-monster="orange"], .piece[data-figure="orange"]) { --monster-row: 100%; }
 
 .restart { display: block; margin: 13px 0 0 auto; }
 .text-button { max-width: 100%; padding: 3px 0; color: var(--accent); border: 0; background: transparent; text-decoration: underline; text-underline-offset: 3px; }
@@ -641,13 +616,9 @@ fieldset { margin: 1px 0 4px; padding: 0; border: 0; min-width: 0; }
 }
 .die-shadow {
   position: absolute;
-  left: -27%;
-  right: -32%;
-  bottom: -21%;
-  height: 54%;
-  border-radius: 50%;
-  background: radial-gradient(ellipse, #2b1721eb 0 29%, #321b26b8 41%, #3b232b55 56%, transparent 68%);
-  transform: rotate(-8deg);
+  inset: -5% -19% -19% -5%;
+  border-radius: 24%;
+  background: radial-gradient(ellipse, #2b1721ed 18%, #321b269e 44%, #3b232b55 57%, transparent 74%);
 }
 .dice-camera, .die {
   display: block;
@@ -808,7 +779,7 @@ fieldset { margin: 1px 0 4px; padding: 0; border: 0; min-width: 0; }
 .side-dice-stage::before {
   content: "";
   position: absolute;
-  inset: 68% 5px 1px;
+  inset: 8px;
   border-radius: 50%;
   background: radial-gradient(ellipse, #33203664, transparent 72%);
 }

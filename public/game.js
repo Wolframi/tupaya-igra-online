@@ -176,10 +176,13 @@ function renderPuddles(puddles, animate) {
     puddle.dataset.spills = count;
     if (!newSpill || !animate || reduction.matches || typeof puddle.animate !== "function") return;
     for (const animation of puddle.getAnimations()) animation.cancel();
-    puddle.animate({ backgroundPosition: ["0 0", "100% 0", "0 100%", "100% 100%", "100% 100%"] }, {
-      duration: 520,
-      easing: "steps(4, jump-end)"
-    });
+    puddle.animate([
+      { backgroundPosition: "0 0", offset: 0, easing: "steps(1, jump-end)" },
+      { backgroundPosition: "50% 0", offset: .24, easing: "steps(1, jump-end)" },
+      { backgroundPosition: "100% 0", offset: .47, easing: "steps(1, jump-end)" },
+      { backgroundPosition: "0 100%", offset: .74 },
+      { backgroundPosition: "0 100%", offset: 1 }
+    ], { duration: 520 });
   });
 }
 
@@ -199,23 +202,8 @@ function createPiece(players, index) {
   piece.title = description;
   piece.setAttribute("role", "img");
   piece.setAttribute("aria-label", description);
-  piece.append(monster(player.figure), element("span", "squash-frame"));
+  piece.append(monster(player.figure));
   return piece;
-}
-
-function setPieceFlattened(piece, flattened) {
-  const changed = piece.classList.contains("is-crushed") !== flattened;
-  piece.classList.toggle("is-crushed", flattened);
-  if (!changed || !piece.isConnected || reduction.matches || typeof piece.animate !== "function") return;
-  const frame = piece.lastElementChild;
-  for (const animation of frame.getAnimations()) animation.cancel();
-  const poses = [
-    { opacity: 0, transform: "scale(.86, 1.18)", offset: 0 },
-    { opacity: 1, transform: "scale(1)", offset: .37 },
-    { opacity: 1, transform: "scale(1.05, .86)", offset: .57 },
-    { opacity: 0, transform: "scale(1.14, .56)", offset: 1 }
-  ];
-  frame.animate(poses, { duration: flattened ? 225 : 440, direction: flattened ? "normal" : "reverse" });
 }
 
 function renderBoard(players, positions, event, moving, flattened, reversed, winner) {
@@ -249,7 +237,7 @@ function renderBoard(players, positions, event, moving, flattened, reversed, win
     piece.style.top = y * 100 + "%";
     piece.style.width = size * 100 + "%";
     piece.style.zIndex = Math.round(y * 100);
-    setPieceFlattened(piece, Boolean(flattened?.[index]));
+    piece.classList.toggle("is-crushed", Boolean(flattened?.[index]));
     if (piece.parentNode !== tile) tile.append(piece);
   });
 }
@@ -293,20 +281,7 @@ const dieShadow = byId("die-shadow");
 const diceCanvas = byId("dice-canvas");
 const reduction = matchMedia("(prefers-reduced-motion: reduce)");
 const minimumFearLead = 175;
-const diceView = {
-  slope: .55,
-  groundClearance(height, x, y, z, w, scale) {
-    // Project the beveled collider onto the board normal to find its lowest point.
-    const a = Math.abs(2 * (x * y + z * w));
-    const b = Math.abs(1 - 2 * (x * x + z * z));
-    const c = Math.abs(2 * (y * z - x * w));
-    const reach = .28 * (a + b + c) + .06 * Math.max(a, b, c);
-    return Math.max(0, height - reach * scale);
-  }
-};
-// Point face one straight at the camera before the throw.
-const sideAngle = Math.atan(diceView.slope) / 2;
-const sidePose = [0, 0, 0, Math.sin(sideAngle), 0, 0, Math.cos(sideAngle)];
+const sidePose = [0, 0, 0, 0, 0, 0, 1];
 sideDie.style.transform = diceTurn(sidePose);
 let preparingDiceScene = false;
 let diceScene;
@@ -321,7 +296,7 @@ function prepareDiceScene() {
   if (reduction.matches || preparingDiceScene) return;
   preparingDiceScene = true;
   import("./dice-scene.mjs")
-    .then(({ createDiceScene }) => createDiceScene(diceCanvas, diceView.slope))
+    .then(({ createDiceScene }) => createDiceScene(diceCanvas))
     .then(scene => {
       diceScene = scene;
       if (!turnPlayback) render();
@@ -344,8 +319,8 @@ function showPhysicalDie(container) {
   diceCanvas.hidden = false;
 }
 
-function diceOffset([x, y, z]) {
-  return [x / boardSize, (z - y * diceView.slope) / boardSize];
+function diceOffset([x, , z]) {
+  return [x / boardSize, z / boardSize];
 }
 
 function restingDiePoint(pose) {
@@ -358,11 +333,24 @@ function diceTravel([x, y]) {
   return `translate3d(calc(-50% + var(--dice-area) * ${x}), calc(-50% + var(--dice-area) * ${y}), 0)`;
 }
 
+function diceGroundClearance([, height, , x, y, z, w], scale) {
+  // Project the beveled collider onto the board normal to find its lowest point.
+  const a = Math.abs(2 * (x * y + z * w));
+  const b = Math.abs(1 - 2 * (x * x + z * z));
+  const c = Math.abs(2 * (y * z - x * w));
+  const reach = .28 * (a + b + c) + .06 * Math.max(a, b, c);
+  return Math.max(0, height - reach * scale);
+}
+
+function diceAirScale(pose, scale) {
+  return 1 + Math.min(.25, diceGroundClearance(pose, scale) * .2);
+}
+
 function diceTurn([, , , x, y, z, w]) {
   // Convert Cannon's up axis and face orientation to CSS's screen coordinates.
-  const tilt = Math.atan(diceView.slope);
-  const angle = 2 * Math.atan2(Math.hypot(x, y, z), w);
-  return `rotateX(${tilt}rad) rotate3d(${-x}, ${-z}, ${-y}, ${angle}rad) rotateZ(90deg)`;
+  const axisLength = Math.hypot(x, y, z);
+  const angle = 2 * Math.atan2(axisLength, w);
+  return axisLength ? `rotate3d(${-x}, ${-z}, ${-y}, ${angle}rad) rotateZ(90deg)` : "rotateZ(90deg)";
 }
 
 function placeDice(pose, scale) {
@@ -370,7 +358,7 @@ function placeDice(pose, scale) {
   boardDice.style.setProperty("--dice-scale", scale);
   boardDice.style.setProperty("--die-x", (50 + x * 100) + "%");
   boardDice.style.setProperty("--die-y", (50 + y * 100) + "%");
-  diceStage.style.transform = diceTravel([x, y]);
+  diceStage.style.transform = `${diceTravel([x, y])} scale(${diceAirScale(pose, scale)})`;
   die.style.transform = diceTurn(pose);
 }
 
@@ -448,12 +436,13 @@ async function launchDice(playback, frames) {
   const dx = board.left + 2 + (board.width - 4) * (.5 + targetX) - x;
   const dy = board.top + 2 + (board.height - 4) * (.5 + targetY) - y;
   const pixelsPerUnit = (board.width - 4) / boardSize;
-  const scale = pixelsPerUnit * .68 / size;
+  const dieScale = playback.diceScale;
+  const scale = pixelsPerUnit * .68 * dieScale * diceAirScale(pose, dieScale) / size;
   const distance = Math.hypot(dx, dy);
   const lift = Math.min(80, distance * .35);
   const handoff = pixelsPerUnit * duration * (frames.length - 1) / playback.timing.dice;
   const driftX = (nextPose[0] - pose[0]) * handoff;
-  const driftY = ((nextPose[2] - pose[2]) - (nextPose[1] - pose[1]) * diceView.slope) * handoff;
+  const driftY = (nextPose[2] - pose[2]) * handoff;
   const carry = Math.min(1, distance / (2 * Math.hypot(driftX, driftY) || 1));
   // Follow the initial simulated velocity into the board without a long detour.
   const flight = Array.from({ length: 19 }, (_, index) => {
@@ -525,15 +514,16 @@ async function animateDice(playback, frames, floorSounds, useWebGL = true) {
   placeDice(frames.at(-1), scale);
   const samples = frames.length > 1 ? frames : [frames[0], frames[0]];
   const options = { duration, fill: "backwards" };
-  const movement = diceStage.animate(samples.map(pose => ({ transform: diceTravel(diceOffset(pose)) })), options);
+  const movement = diceStage.animate(samples.map(pose => ({
+    transform: `${diceTravel(diceOffset(pose))} scale(${diceAirScale(pose, scale)})`
+  })), options);
   movement.ready.then(() => playDiceSounds(playback, floorSounds, duration, movement.startTime), () => {});
   const moving = waitForAnimation(playback, movement);
   const rotating = playFrames(playback, die, samples.map(pose => ({ transform: diceTurn(pose) })), options);
-  const shadow = playFrames(playback, dieShadow, samples.map(([, height, , x, y, z, w]) => {
-    const lift = Math.max(0, height / scale - .34);
-    const gap = diceView.groundClearance(height, x, y, z, w, scale);
+  const shadow = playFrames(playback, dieShadow, samples.map(pose => {
+    const gap = diceGroundClearance(pose, scale);
     return {
-      translate: `0 calc(var(--die-size) * ${lift * diceView.slope / .68})`,
+      translate: `calc(var(--die-size) * ${gap * .24}) calc(var(--die-size) * ${gap * .18})`,
       scale: 1 + gap * .33,
       opacity: 1 / (1 + gap * 1.8)
     };
@@ -654,10 +644,12 @@ function walkFrames(from, to, index, bounds, direct, diePoint) {
   let startPoint = pawnPoint(start, pawnLayout(from)[index], bounds);
   const movement = [{ ...pawnFrame(startPoint), offset: 0 }];
   const sprites = [];
+  const ready = 'url("monsters-overhead.webp")';
+  const stepLeft = 'url("monsters-step-left.webp")';
+  const stepRight = 'url("monsters-step-right.webp")';
 
   for (let stride = 0; stride < distance; stride++) {
-    const previous = start + step * stride;
-    const cell = previous + step;
+    const cell = start + step * (stride + 1);
     const landing = from.slice();
     landing[index] = cell;
     const endPoint = pawnPoint(cell, pawnLayout(cell === to[index] ? to : landing)[index], bounds);
@@ -667,25 +659,21 @@ function walkFrames(from, to, index, bounds, direct, diePoint) {
       }
     }
     movement.push({ ...pawnFrame(endPoint), offset: (stride + 1) / distance });
+    const dx = endPoint.x - startPoint.x;
+    const dy = endPoint.y - startPoint.y;
     startPoint = endPoint;
-
-    const row = Math.floor(cell / boardSize) - Math.floor(previous / boardSize);
-    const left = row === 0 && columnOf(cell, boardSize) < columnOf(previous, boardSize);
-    const sheet = row > 0 ? "monsters-walk-away.webp" : row < 0 ? "monsters-walk.webp" : "monsters-walk-side.webp";
-    for (let pose = 0; pose < 4; pose++) {
-      sprites.push({
-        backgroundImage: `url("${sheet}")`,
-        backgroundSize: "500% 600%",
-        backgroundPositionX: (pose + 1) * 25 + "%",
-        scale: left ? "-1 1" : "1",
-        offset: (stride + pose / 4) / distance,
-        easing: "steps(1, jump-end)"
-      });
-    }
+    const length = Math.hypot(dx, dy) || 1;
+    const lean = 7 * dx / length;
+    const sway = 4 * dy / length;
+    sprites.push(
+      { backgroundImage: ready, transform: "none", offset: stride / distance, easing: "ease-out" },
+      { backgroundImage: stepLeft, transform: `translateX(${sway}%) rotate(${lean - 5}deg) scale(1.06)`, offset: (stride + .25) / distance, easing: "ease-in" },
+      { backgroundImage: ready, transform: "none", offset: (stride + .5) / distance, easing: "ease-out" },
+      { backgroundImage: stepRight, transform: `translateX(${-sway}%) rotate(${lean + 5}deg) scale(1.06)`, offset: (stride + .75) / distance, easing: "ease-in" }
+    );
   }
 
-  // Hold the final walking pose through the last step.
-  sprites.push({ ...sprites.at(-1), offset: 1 });
+  sprites.push({ backgroundImage: ready, transform: "none", offset: 1 });
   return { movement, sprites };
 }
 
@@ -780,13 +768,15 @@ async function animatePawns(playback, target, duration, { directSlot = null, die
     }
     await Promise.all(animations);
     const slip = slips.find(entry => entry.slot === index);
-    if (slip && turnPlayback === playback) await animateSlip(playback, slip, piece.firstElementChild);
+    if (slip && turnPlayback === playback) {
+      const previous = index === directSlot ? from[index] : target[index] - Math.sign(target[index] - from[index]);
+      await animateSlip(playback, slip, piece.firstElementChild, previous);
+    }
   }));
   if (turnPlayback === playback) layer.replaceChildren();
 }
 
-function tryMovingDie(playback, piece, { from, cell }, pose) {
-  const row = Math.floor(cell / boardSize) - Math.floor(from / boardSize);
+function tryMovingDie(playback, piece, { from }, pose) {
   const tile = stops[from].pieces.getBoundingClientRect();
   const pawn = piece.getBoundingClientRect();
   const originX = pawn.left + pawn.width / 2;
@@ -795,28 +785,26 @@ function tryMovingDie(playback, piece, { from, cell }, pose) {
   const dx = dieCenter.x - originX;
   const dy = dieCenter.y - originY;
   const distance = Math.hypot(dx, dy);
-  const contactGap = tile.width * (row < 0 ? .7 : row > 0 ? .43 : .52);
-  const maximumReach = tile.width * (row > 0 ? .58 : .5);
+  const contactGap = tile.width * .52;
+  const maximumReach = tile.width * .5;
   const reach = Math.min(maximumReach, Math.max(tile.width * .08, distance - contactGap));
   const ratio = reach / Math.max(distance, 1);
   const marginX = tile.width * .09;
-  const marginY = tile.height * (row > 0 ? .02 : .09);
+  const marginY = tile.height * .09;
   const shiftX = Math.min(tile.right - originX - marginX, Math.max(tile.left - originX + marginX, dx * ratio));
   const shiftY = Math.min(tile.bottom - originY - marginY, Math.max(tile.top - originY + marginY, dy * ratio));
   if (Math.hypot(dx - shiftX, dy - shiftY) > contactGap + tile.width * .13) {
     return pause(playback, playback.timing.block);
   }
 
-  const left = columnOf(cell, boardSize) < columnOf(from, boardSize);
-  const firstFrame = row > 0 ? 10 : row < 0 ? 15 : left ? 5 : 0;
-  const spriteFrames = [[0, 0], [1, .2], [2, .34], [3, .46], [2, .6], [3, .67], [4, .78], [4, 1]]
-    .map(([frame, offset]) => ({
-      backgroundImage: 'url("monsters-blocked.webp")',
-      backgroundSize: "2000% 600%",
-      backgroundPositionX: (firstFrame + frame) * 100 / 19 + "%",
-      offset,
-      easing: "steps(1, jump-end)"
-    }));
+  const lean = (dx / Math.max(distance, 1)) * 14;
+  const spriteFrames = [
+    { transform: "none", offset: 0 },
+    { transform: `rotate(${lean}deg) scale(.93)`, offset: .37 },
+    { transform: `rotate(${lean * .6}deg) scale(1.07)`, offset: .52 },
+    { transform: `rotate(${lean}deg) scale(.93)`, offset: .69 },
+    { transform: "none", offset: 1 }
+  ];
   const movement = [[0, 0], [.9, .23], [1, .4], [.88, .6], [1, .68], [.4, .83], [0, 1]]
     .map(([reach, offset]) => ({ translate: `${shiftX * reach}px ${shiftY * reach}px`, offset, easing: "ease-in-out" }));
   // Use part of the handoff buffer to give the push more time.
@@ -862,19 +850,7 @@ function animateFear(playback, piece, pose, lead, hit) {
   const duckAt = hit ? lead * .86 : lead + 30;
   const releaseAt = lead + 560;
   const duration = hit ? lead + 155 : releaseAt + 310;
-  const poseTimes = Array.from({ length: 7 }, (_, index) => duckAt * index / 6);
-  if (!hit) poseTimes.push(releaseAt, releaseAt + 110, releaseAt + 230);
-
   const sprite = piece.firstElementChild;
-  const frames = poseTimes.map((time, index) => ({
-    backgroundImage: 'url("monsters-fear.webp")',
-    backgroundSize: "1000% 600%",
-    backgroundPositionX: index * 100 / 9 + "%",
-    offset: time / duration,
-    easing: "steps(1, jump-end)"
-  }));
-  frames.push({ ...frames.at(-1), offset: 1 });
-  playFrames(playback, sprite, frames, { duration });
 
   const [x, y] = diceOffset(pose);
   const board = boardDice.getBoundingClientRect();
@@ -886,19 +862,18 @@ function animateFear(playback, piece, pose, lead, hit) {
   const awayY = dy / distance;
   const neutral = { translate: "0 0", rotate: "0deg", scale: "1" };
   const tucked = {
-    translate: `${awayX * 8}% ${3 + awayY * 4}%`,
+    translate: `${awayX * 8}% ${awayY * 8}%`,
     rotate: `${awayX * 5}deg`,
-    scale: "1.025 .97"
+    scale: ".87"
   };
   const movement = [
     { ...neutral, offset: 0, easing: "ease-out" },
     { translate: `${awayX * 5}% ${awayY * 3 - 3}%`, rotate: `${awayX * 9}deg`,
-      scale: ".98 1.035", offset: duckAt * .32 / duration, easing: "ease-in-out" },
+      scale: "1.12", offset: duckAt * .32 / duration, easing: "ease-in-out" },
     { ...tucked, offset: duckAt / duration, easing: "ease-out" }
   ];
   if (!hit) {
-    movement.push({ ...tucked, translate: `${awayX * 5}% ${2 + awayY * 3}%`,
-      rotate: `${awayX * 3}deg`, scale: "1.01 .985", offset: releaseAt / duration, easing: "ease-in-out" });
+    movement.push({ ...tucked, offset: releaseAt / duration, easing: "ease-in-out" });
   }
   movement.push({ ...neutral, offset: 1 });
   playFrames(playback, sprite, movement, { duration });
@@ -927,7 +902,7 @@ async function reactToDie(playback, rollFrames, { slot, progress, warningProgres
   if (turnPlayback !== playback) return;
   if (!playback.flattened[slot]) playSound("pawn-crushed", { signal: playback.controller.signal });
   playback.flattened[slot] = true;
-  if (boardPieces[slot]) setPieceFlattened(boardPieces[slot], true);
+  boardPieces[slot]?.classList.add("is-crushed");
 }
 
 function visibleNearMisses(rollFrames, handledSlots) {
@@ -997,19 +972,49 @@ async function playSurprise(playback, snapshot, event) {
   await animateBlocked(playback, event.blocks, snapshot.dicePose);
 }
 
-function animateSlip(playback, slip, sprite) {
+async function animateSlip(playback, slip, sprite, previous) {
   playback.phase = "slip";
   playback.slips.push(slip);
   render();
   const duration = playback.timing.slip;
   if (!playback.motion || !sprite) return pause(playback, duration);
-  return playFrames(playback, sprite, [
-    { rotate: "0deg", translate: "0 0", offset: 0 },
-    { rotate: "-26deg", translate: "-10% -12%", offset: .19 },
-    { rotate: "86deg", translate: "19% 10%", offset: .48 },
-    { rotate: "90deg", translate: "20% 12%", offset: .78 },
-    { rotate: "0deg", translate: "0 0", offset: 1 }
-  ], { duration, easing: "ease-in-out" });
+  const layer = byId("moving-pieces");
+  const bounds = layer.getBoundingClientRect();
+  const tile = stops[slip.cell].stop.getBoundingClientRect();
+  const contact = pointOnCell(slip.cell, [.5, .5], bounds);
+  const approach = pointOnCell(previous, [.5, .5], bounds);
+  const dx = contact.x - approach.x;
+  const dy = contact.y - approach.y;
+  const distance = Math.hypot(dx, dy) || 1;
+  const slide = (amount, tilt, scale) => ({
+    translate: `${dx * amount / distance}% ${dy * amount / distance}%`,
+    rotate: `${tilt * (dx < 0 ? -1 : 1)}deg`,
+    scale
+  });
+  const splash = element("span", "puddle-splash");
+  Object.assign(splash.style, pawnFrame({ ...contact, width: tile.width * 108 / bounds.width }));
+  layer.append(splash);
+  try {
+    await Promise.all([
+      playFrames(playback, sprite, [
+        { ...slide(0, 0, "1"), offset: 0, easing: "ease-out" },
+        { ...slide(10, -16, "1.13"), offset: .2, easing: "ease-in" },
+        { ...slide(27, 38, ".91"), offset: .38, easing: "ease-out" },
+        { ...slide(30, 48, ".89"), offset: .65, easing: "ease-in-out" },
+        { ...slide(0, -6, "1.08"), offset: .9, easing: "ease-out" },
+        { ...slide(0, 0, "1"), offset: 1 }
+      ], { duration }),
+      playFrames(playback, splash, [
+        { opacity: 0, scale: ".65", backgroundPosition: "50% 100%", offset: 0 },
+        { opacity: 0, scale: ".65", offset: .24 },
+        { opacity: 1, scale: "1", backgroundPosition: "50% 100%", offset: .38, easing: "steps(1, jump-end)" },
+        { opacity: .8, scale: "1", backgroundPosition: "100% 100%", offset: .55 },
+        { opacity: 0, scale: "1.15", backgroundPosition: "100% 100%", offset: .96 }
+      ], { duration })
+    ]);
+  } finally {
+    splash.remove();
+  }
 }
 
 async function playTurn(previous, snapshot) {

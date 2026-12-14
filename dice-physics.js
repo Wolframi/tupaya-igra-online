@@ -8,7 +8,6 @@ const step = 1 / 180;
 const ticksPerFrame = 3;
 const maxSteps = 600;
 const pawnRadius = .27;
-const pawnDepth = .17;
 const nearClearance = .32;
 const warningClearance = .52;
 const faceNormals = [
@@ -50,7 +49,7 @@ function pawnReactions(frames, pawns, scale) {
   // Match the footprint and upper body of the upright pawn on the board.
   const sensors = pawns.map(({ slot, x, z, scale = 1 }) => ({
     slot,
-    centers: [.24, .48].map(y => new Vec3(x, y * scale, z + pawnDepth * scale)),
+    centers: [.24, .48].map(y => new Vec3(x, y * scale, z)),
     radius: pawnRadius * scale,
     clearance: null,
     warningTick: null,
@@ -256,7 +255,7 @@ function rollDice(roll, restingPose, pawns, aim = null, { target = null, random 
   const physics = { random, scale, bouncy, turbo };
   if (target) {
     const pawn = pawns.find(({ slot }) => slot === target.slot);
-    const center = pawn ? { x: pawn.x, z: pawn.z + pawnDepth * (pawn.scale ?? 1) } : cellCenter(target.cell);
+    const center = pawn ? { x: pawn.x, z: pawn.z } : cellCenter(target.cell);
     // Keep an aimed result only when the simulated throw actually reaches the target.
     for (let attempt = 0; attempt < 3; attempt++) {
       const result = simulateThrow(roll, restingPose, pawns, aim, physics, false, center);

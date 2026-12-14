@@ -58,7 +58,7 @@ function makeClayGeometry() {
   return geometry;
 }
 
-export async function createDiceScene(canvas, slope) {
+export async function createDiceScene(canvas) {
   const context = canvas.getContext("webgl2", { alpha: true, antialias: true, failIfMajorPerformanceCaveat: true });
   if (!context) return null;
   const rendererInfo = context.getExtension("WEBGL_debug_renderer_info");
@@ -89,7 +89,8 @@ export async function createDiceScene(canvas, slope) {
   const scene = new Scene();
   // Match the square canvas on both axes to preserve the shape of the cube.
   const camera = new OrthographicCamera(-.68, .68, .68, -.68, .1, 40);
-  camera.position.set(0, 15, 15 * slope);
+  camera.position.set(0, 15, 0);
+  camera.up.set(0, 0, -1);
   camera.lookAt(0, 0, 0);
   camera.updateMatrixWorld();
   const light = new DirectionalLight(0xfffcf7, 1.65);
