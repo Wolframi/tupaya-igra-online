@@ -447,7 +447,8 @@ h2 { margin: 0; font-size: 24px; line-height: 1.12; }
 .piece.is-crushed::before {
   transform: scale(.91);
 }
-.stop-pieces .piece { transition: left 240ms ease, top 240ms ease, width 240ms ease; }
+.stop-pieces .piece { z-index: var(--piece-depth); transition: left 240ms ease, top 240ms ease, width 240ms ease; }
+.piece.is-crushed { z-index: -1; }
 .piece .monster {
   position: relative;
   background: url("monsters-overhead.webp") var(--monster-column, 0%) var(--monster-row, 0%) / 300% 200% no-repeat;
@@ -471,7 +472,7 @@ h2 { margin: 0; font-size: 24px; line-height: 1.12; }
 }
 .piece.is-crushed::after {
   opacity: 1;
-  transform: scale(1);
+  transform: scale(.88);
   transition: transform 150ms cubic-bezier(.16, 1.34, .42, 1) 65ms, opacity 120ms ease 45ms;
 }
 @media (prefers-reduced-motion: reduce) {

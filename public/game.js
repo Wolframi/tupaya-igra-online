@@ -236,7 +236,7 @@ function renderBoard(players, positions, event, moving, flattened, reversed, win
     piece.style.left = x * 100 + "%";
     piece.style.top = y * 100 + "%";
     piece.style.width = size * 100 + "%";
-    piece.style.zIndex = Math.round(y * 100);
+    piece.style.setProperty("--piece-depth", Math.round(y * 100));
     pawnHeadings[index] = forwardHeading(positions[index], reversed, pawnHeadings[index]);
     piece.style.setProperty("--pawn-heading", `${pawnHeadings[index]}deg`);
     piece.classList.toggle("is-crushed", Boolean(flattened?.[index]));
@@ -607,20 +607,21 @@ function pawnFrame(point) {
   return { left: point.x + "%", top: point.y + "%", width: point.width + "%" };
 }
 
-function walkDetour(start, end, diePoint) {
+function walkDetour(start, end, obstacle) {
   const dx = end.x - start.x;
   const dy = end.y - start.y;
   const length = Math.hypot(dx, dy);
   if (!length) return [];
-  const dieX = diePoint.x - start.x;
-  const dieY = diePoint.y - start.y;
-  const along = (dieX * dx + dieY * dy) / (length * length);
-  const side = (dx * dieY - dy * dieX) / length;
+  const x = obstacle.x - start.x;
+  const y = obstacle.y - start.y;
+  const along = (x * dx + y * dy) / (length * length);
+  const side = (dx * y - dy * x) / length;
   const cellSize = 100 / boardSize;
-  const clearance = cellSize * .82;
+  const clearance = obstacle.width ? end.width * .53 + obstacle.width * .49 : cellSize * .82;
   if (along <= .1 || along >= .9 || Math.abs(side) >= clearance) return [];
 
-  const nudge = Math.min(cellSize * .2, (clearance - Math.abs(side)) * .7) * (side < 0 ? -1 : 1);
+  const limit = cellSize * (obstacle.width ? .42 : .2);
+  const nudge = Math.min(limit, (clearance - Math.abs(side)) * (obstacle.width ? 1 : .7)) * (side < 0 ? -1 : 1);
   const closest = Math.max(.24, Math.min(.76, along));
   const edge = cellSize * .22;
   const withinBoard = coordinate => Math.max(edge, Math.min(100 - edge, coordinate));
@@ -650,7 +651,8 @@ function nearestHeading(heading, next) {
   return next + 360 * Math.round((heading - next) / 360);
 }
 
-function walkFrames(from, to, index, bounds, direct, diePoint) {
+function walkFrames(playback, to, index, bounds, direct, diePoint) {
+  const from = playback.positions;
   const start = from[index];
   const change = to[index] - start;
   const distance = direct ? 1 : Math.abs(change);
@@ -658,6 +660,10 @@ function walkFrames(from, to, index, bounds, direct, diePoint) {
   let heading = pawnHeadings[index];
   let startPoint = pawnPoint(start, pawnLayout(from)[index], bounds);
   const movement = [{ ...pawnFrame(startPoint), offset: 0 }];
+  const endLayout = pawnLayout(to);
+  const flattenedAtLanding = to.flatMap((cell, slot) =>
+    slot !== index && cell === to[index] && from[slot] === cell && playback.flattened[slot]
+      ? [pawnPoint(cell, endLayout[slot], bounds)] : []);
   const sprites = [];
   const ready = 'url("monsters-overhead.webp")';
   const stepLeft = 'url("monsters-step-left.webp")';
@@ -668,11 +674,12 @@ function walkFrames(from, to, index, bounds, direct, diePoint) {
     const cell = previous + step;
     const landing = from.slice();
     landing[index] = cell;
-    const endPoint = pawnPoint(cell, pawnLayout(cell === to[index] ? to : landing)[index], bounds);
-    if (diePoint) {
-      for (const frame of walkDetour(startPoint, endPoint, diePoint)) {
-        movement.push({ ...frame, offset: (stride + frame.offset) / distance });
-      }
+    const finalStep = cell === to[index];
+    const endPoint = pawnPoint(cell, (finalStep ? endLayout : pawnLayout(landing))[index], bounds);
+    const aroundPawn = finalStep && flattenedAtLanding.map(point => walkDetour(startPoint, endPoint, point)).find(frames => frames.length);
+    const detour = aroundPawn || (diePoint ? walkDetour(startPoint, endPoint, diePoint) : []);
+    for (const frame of detour) {
+      movement.push({ ...frame, offset: (stride + frame.offset) / distance });
     }
     movement.push({ ...pawnFrame(endPoint), offset: (stride + 1) / distance });
     startPoint = endPoint;
@@ -765,13 +772,13 @@ async function animatePawns(playback, target, duration, { directSlot = null, die
     let moveDuration = stepDuration;
     let delay = 0;
     if (distances[index]) {
-      ({ movement: frames, sprites, heading } = walkFrames(from, target, index, bounds, index === directSlot, diePoint));
+      ({ movement: frames, sprites, heading } = walkFrames(playback, target, index, bounds, index === directSlot, diePoint));
       easing = "linear";
       moveDuration *= distances[index];
     } else {
       frames = [pawnFrame(first), pawnFrame(last)];
       const morePawns = target.filter(cell => cell === target[index]).length > from.filter(cell => cell === from[index]).length;
-      if (morePawns) delay = duration - stepDuration;
+      if (morePawns) delay = Math.max(0, duration - stepDuration * (playback.flattened[index] ? 2 : 1));
       if (!playback.flattened[index]) {
         const lean = Math.sign(last.x - first.x) * 9;
         sprites = [
@@ -805,43 +812,45 @@ async function animatePawns(playback, target, duration, { directSlot = null, die
   if (turnPlayback === playback) layer.replaceChildren();
 }
 
-function tryMovingDie(playback, piece, { from }, pose) {
+function tryMovingDie(playback, piece, { from, slot }, pose) {
   const tile = stops[from].pieces.getBoundingClientRect();
   const pawn = piece.getBoundingClientRect();
-  const originX = pawn.left + pawn.width / 2;
-  const originY = pawn.top + pawn.height / 2;
   const dieCenter = restingDiePoint(pose);
-  const dx = dieCenter.x - originX;
-  const dy = dieCenter.y - originY;
+  const dx = dieCenter.x - pawn.left - pawn.width / 2;
+  const dy = dieCenter.y - pawn.top - pawn.height / 2;
   const distance = Math.hypot(dx, dy);
-  const contactGap = tile.width * .52;
-  const maximumReach = tile.width * .5;
-  const reach = Math.min(maximumReach, Math.max(tile.width * .08, distance - contactGap));
-  const ratio = reach / Math.max(distance, 1);
-  const marginX = tile.width * .09;
-  const marginY = tile.height * .09;
-  const shiftX = Math.min(tile.right - originX - marginX, Math.max(tile.left - originX + marginX, dx * ratio));
-  const shiftY = Math.min(tile.bottom - originY - marginY, Math.max(tile.top - originY + marginY, dy * ratio));
-  if (Math.hypot(dx - shiftX, dy - shiftY) > contactGap + tile.width * .13) {
-    return pause(playback, playback.timing.block);
-  }
-
-  const lean = (dx / Math.max(distance, 1)) * 14;
+  const dieWidth = diceStage.getBoundingClientRect().width;
+  const gap = dieWidth * .48 + pawn.width * .44;
+  const reach = Math.min(tile.width * .78, Math.max(0, distance - gap));
+  const unitX = dx / Math.max(distance, 1);
+  const unitY = dy / Math.max(distance, 1);
+  const start = pawnHeadings[slot];
+  const original = `${start}deg`;
+  const faceDie = `${nearestHeading(start, Math.atan2(-dx, dy) * 180 / Math.PI)}deg`;
+  const ready = 'url("monsters-overhead.webp")';
+  const step = 'url("monsters-step-left.webp")';
+  const push = 'url("monsters-push-overhead.webp")';
   const spriteFrames = [
-    { transform: "none", offset: 0 },
-    { transform: `rotate(${lean}deg) scale(.93)`, offset: .37 },
-    { transform: `rotate(${lean * .6}deg) scale(1.07)`, offset: .52 },
-    { transform: `rotate(${lean}deg) scale(.93)`, offset: .69 },
-    { transform: "none", offset: 1 }
+    { backgroundImage: ready, rotate: original, transform: "none", offset: 0 },
+    { backgroundImage: ready, rotate: faceDie, transform: "none", offset: .14 },
+    { backgroundImage: step, rotate: faceDie, transform: "scale(1.05)", offset: .25 },
+    { backgroundImage: push, rotate: faceDie, transform: "scale(.94, 1.09)", offset: .43 },
+    { backgroundImage: push, rotate: faceDie, transform: "scale(1.03, .96)", offset: .53 },
+    { backgroundImage: push, rotate: faceDie, transform: "scale(.92, 1.12)", offset: .65 },
+    { backgroundImage: ready, rotate: faceDie, transform: "scale(1.08, .94)", offset: .77 },
+    { backgroundImage: step, rotate: faceDie, transform: "none", offset: .86 },
+    { backgroundImage: ready, rotate: original, transform: "none", offset: 1 }
   ];
-  const movement = [[0, 0], [.9, .23], [1, .4], [.88, .6], [1, .68], [.4, .83], [0, 1]]
-    .map(([reach, offset]) => ({ translate: `${shiftX * reach}px ${shiftY * reach}px`, offset, easing: "ease-in-out" }));
-  // Use part of the handoff buffer to give the push more time.
-  const options = { duration: playback.timing.block + playback.timing.handoff / 2 };
-  return Promise.all([
+  const movement = [[0, 0], [0, .14], [.83, .33], [1, .43], [.93, .53], [1, .65], [.7, .77], [0, 1]]
+    .map(([amount, offset]) => ({ translate: `${unitX * reach * amount}px ${unitY * reach * amount}px`, offset, easing: "ease-in-out" }));
+  const options = { duration: playback.timing.block };
+  const animation = Promise.all([
     playFrames(playback, piece, movement, options),
     playFrames(playback, piece.firstElementChild, spriteFrames, options)
   ]);
+  const nudge = distance - reach <= gap + tile.width * .06
+    ? { x: unitX * dieWidth * .08, y: unitY * dieWidth * .08 } : null;
+  return { animation, nudge };
 }
 
 function animateBlocked(playback, blocks, pose) {
@@ -849,10 +858,19 @@ function animateBlocked(playback, blocks, pose) {
   playback.blocks = blocks;
   render();
   if (!playback.motion) return pause(playback, playback.timing.block);
-  return Promise.all(blocks.map(block => {
+  const attempts = blocks.flatMap(block => {
     const piece = boardPieces[block.slot];
-    return piece?.isConnected ? tryMovingDie(playback, piece, block, pose) : pause(playback, playback.timing.block);
-  }));
+    return piece?.isConnected ? [tryMovingDie(playback, piece, block, pose)] : [];
+  });
+  if (!attempts.length) return pause(playback, playback.timing.block);
+  const animations = attempts.map(({ animation }) => animation);
+  const nudge = attempts.find(attempt => attempt.nudge)?.nudge;
+  if (nudge) {
+    const jolts = [[0, 0], [0, .41], [.72, .46], [0, .55], [0, .63], [1, .68], [-.2, .75], [0, .83], [0, 1]]
+      .map(([amount, offset]) => ({ translate: `${amount * nudge.x}px ${amount * nudge.y}px`, offset, easing: "ease-out" }));
+    animations.push(playFrames(playback, diceStage, jolts, { duration: playback.timing.block }));
+  }
+  return Promise.all(animations);
 }
 
 function recoverPawns(playback, slots) {
@@ -1082,6 +1100,7 @@ async function playTurn(previous, snapshot) {
     ? (minimumFearLead - firstImpact) / (1 - firstHit.progress)
     : 0;
   turnPlayback = playback;
+  showBoardDie(previous.dicePose, false, previous.diceScale);
   render();
 
   try {
@@ -1099,12 +1118,10 @@ async function playTurn(previous, snapshot) {
     if (turnPlayback !== playback) return;
     playback.phase = "result";
     die.dataset.value = playback.roll;
-    showBoardDie(restingPose, true, playback.diceScale);
+    showBoardDie(restingPose, false, playback.diceScale);
     render();
     await pause(playback, playback.timing.result);
-    if (turnPlayback !== playback) return;
-    showBoardDie(restingPose, false, playback.diceScale);
-    if (playback.crushed) return;
+    if (turnPlayback !== playback || playback.crushed) return;
     const walkRecovery = snapshot.recoveries?.walk ?? [];
     if (walkRecovery.length) {
       await recoverPawns(playback, walkRecovery);

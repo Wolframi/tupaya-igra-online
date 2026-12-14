@@ -19,7 +19,8 @@ const GameShared = (() => {
     soft: "Мягкий кубик",
     double: "Кубик-удвоитель"
   });
-  const pawnSizes = [.72, .64, .55, .55, .43, .43];
+  // Keep the same spacing when a flattened pawn stands back up.
+  const pawnSizes = [.72, .46, .43, .43, .30, .30];
 
   function pawnLayout(positions) {
     const groups = new Map();
@@ -37,8 +38,8 @@ const GameShared = (() => {
       const columns = Math.ceil(count / rows);
       const row = Math.floor(index / columns);
       const inRow = Math.min(columns, count - row * columns);
-      const columnGap = columns === 3 ? .32 : .46;
-      const rowGap = columns === 3 ? .38 : .42;
+      const columnGap = columns === 3 ? .33 : .49;
+      const rowGap = .47;
       return {
         x: .5 + (index % columns - (inRow - 1) / 2) * columnGap,
         y: .5 + (row - (rows - 1) / 2) * rowGap,
