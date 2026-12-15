@@ -581,8 +581,7 @@ function renderLastSurprise(surprise) {
     return;
   }
   setText("surprise-title", surprise.item ? items[surprise.item] : surprise.name);
-  const moves = surprise.moves.map(({ name, from, to }) => `${name}: ${from} → ${to}.`);
-  setText("surprise-outcome", surprise.description ?? (moves.join(" ") || "Фишки остались на месте."));
+  note.title = surprise.description ?? "";
   note.hidden = false;
 }
 
@@ -1332,13 +1331,13 @@ function renderTurnResult(visible) {
   renderLastSurprise(turnPlayback ? turnPlayback.surprise : visible?.lastSurprise);
 
   const notes = byId("turn-notes");
-  const messages = turnPlayback || !summary ? [] : [summary.impact, summary.slip, summary.blocked, summary.abduction].filter(Boolean);
-  notes.hidden = !messages.length;
-  const signature = messages.join("\n");
-  if (notes.dataset.messages !== signature) {
-    notes.dataset.messages = signature;
-    notes.replaceChildren(...messages.map(message => element("li", null, message)));
-  }
+  const message = turnPlayback || !summary ? "" : [
+    summary.impact && "Удар кубика", summary.slip && "Лужа", summary.blocked && "Преграда",
+    summary.ufoCells?.length ? `НЛО → ${summary.ufoCells.join(", ")}` : summary.abduction && "НЛО забрало предмет"
+  ].filter(Boolean).join(" · ");
+  notes.hidden = !message;
+  notes.title = [summary?.impact, summary?.slip, summary?.blocked, summary?.abduction].filter(Boolean).join(" ");
+  setText("turn-notes", message);
   const itemNotice = byId("item-notice");
   itemNotice.hidden = Boolean(turnPlayback || !visible?.log);
   setText("item-notice", visible?.log ?? "");
