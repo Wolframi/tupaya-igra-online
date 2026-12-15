@@ -1,5 +1,5 @@
 const { randomInt } = require("node:crypto");
-const { FINISH } = require("./board-rules");
+const { FINISH, cellCenter } = require("./board-rules");
 const { items } = require("./public/game-shared");
 
 const itemTypes = Object.keys(items);
@@ -38,7 +38,7 @@ function useItem(state, slot, item, cell) {
     });
   } else if (item === "ufo") {
     const excluded = state.ufos.map(ufo => ufo.cell);
-    state.ufos.push({ cell: randomCell(excluded) ?? randomCell([]) });
+    state.ufos.push({ cell: randomCell([...excluded, ...state.positions]) ?? randomCell(excluded) ?? randomCell([]) });
   } else if (item === "autopilot") {
     player.taxis += 1;
   } else if (item === "television") {
@@ -47,8 +47,8 @@ function useItem(state, slot, item, cell) {
     state.puddles.push({ cell: state.positions[slot], owner: slot });
   }
   state.log = item === "water"
-    ? `${player.name} выливает воду на клетке ${state.positions[slot]}.`
-    : `${player.name} использует «${items[item]}»${item === "crane" ? ` на клетке ${cell}` : ""}.`;
+    ? `Лужа · ${state.positions[slot]}`
+    : `${items[item]}${item === "crane" ? ` · ${cell}` : ""}`;
   return null;
 }
 
@@ -57,27 +57,48 @@ function crossedCell({ from, to, direct }, cell) {
   return from < to ? cell > from && cell <= to : cell < from && cell >= to;
 }
 
+function abductionDestination(cell, blocked) {
+  const origin = cellCenter(cell);
+  const available = Array.from({ length: FINISH - 1 }, (_, index) => index + 1).filter(candidate => {
+    const point = cellCenter(candidate);
+    return Math.abs(candidate - cell) >= 4 &&
+      Math.abs(point.x - origin.x) + Math.abs(point.z - origin.z) >= 4;
+  });
+  const empty = available.filter(candidate => !blocked.includes(candidate));
+  const choices = empty.length ? empty : available;
+  return choices[randomInt(choices.length)];
+}
+
 function abductAlongRoutes(state, routes) {
   const abductions = [];
+  const carried = liftedSlots(state);
+  const flying = new Set(state.abductions.filter(event => event.kind !== "item").map(event => event.ufo));
   for (const route of routes) {
     const { slot, from } = route;
     const player = state.players[slot];
-    if (!player) continue;
+    if (!player || carried.has(slot)) continue;
     const crossings = state.ufos.map(({ cell }, ufo) => ({ cell, ufo }))
       .filter(({ cell }) => crossedCell(route, cell))
       .sort((a, b) => Math.abs(a.cell - from) - Math.abs(b.cell - from));
     for (const { cell, ufo } of crossings) {
+      if (flying.has(ufo)) continue;
       const outcomes = player.items.length ? ["pawn", "cell", "item"] : ["pawn", "cell"];
       const kind = outcomes[randomInt(outcomes.length)];
       const item = kind === "item" ? player.items.splice(randomInt(player.items.length), 1)[0] : null;
+      const destination = kind === "item" ? null : abductionDestination(cell, blockedCells(state));
       const target = kind === "item" ? `«${items[item]}» у игрока ${player.name}`
         : kind === "cell" ? `фишку игрока ${player.name} вместе с клеткой ${cell}`
           : `игрока ${player.name}`;
-      const skip = kind === "item" ? "" : ` Игрок ${player.name} пропускает следующий ход.`;
+      const transfer = kind === "item" ? "" : ` Высадка на клетке ${destination}.`;
       abductions.push({
-        id: `${state.round}-${abductions.length}`, ufo, slot, cell, kind, item, figure: player.figure,
-        playerToken: player.token, returnAfter: state.round + 1, message: `НЛО похищает ${target}.${skip}`
+        id: `${state.round}-${state.abductions.length + abductions.length}`, ufo, slot, cell, kind, item, destination,
+        playerToken: player.token, returnAfter: state.round + 1, message: `НЛО похищает ${target}.${transfer}`
       });
+      if (destination !== null) {
+        carried.add(slot);
+        flying.add(ufo);
+        break;
+      }
     }
   }
   state.abductions.push(...abductions);
@@ -90,22 +111,28 @@ function abductAlongRoutes(state, routes) {
 function advanceItems(state, next) {
   const returning = state.abductions.filter(event => {
     if (state.winner !== null || state.players[event.slot]?.token !== event.playerToken) return true;
+    if (event.kind !== "item" && event.slot === next) return true;
     if (event.returnAfter > state.round) return false;
     return event.kind !== "item" || state.turn === event.slot;
   });
-  for (const { slot, item, playerToken } of returning) {
+  for (const { slot, item, playerToken, destination } of returning) {
     const player = state.players[slot];
-    if (item && player?.token === playerToken) player.items.push(item);
+    if (player?.token !== playerToken) continue;
+    if (item) player.items.push(item);
+    if (destination !== null) state.positions[slot] = destination;
   }
-  state.abductions = state.abductions.filter(event => !returning.includes(event)).map(event =>
-    event.slot === next && event.kind !== "item" ? { ...event, pawnReturned: true } : event
-  );
+  state.abductions = state.abductions.filter(event => !returning.includes(event));
   state.cranes = state.cranes.map(crane => ({
     ...crane, stage: Math.min(CONSTRUCTION_TURNS, state.round - crane.started + 1)
   }));
   const assigned = [];
-  state.ufos = state.ufos.map(({ cell }) => {
-    const next = randomCell([cell, ...assigned]) ?? randomCell([cell]);
+  state.ufos = state.ufos.map(({ cell }, index) => {
+    const flight = state.abductions.find(event => event.destination !== null && event.ufo === index);
+    if (flight) {
+      assigned.push(flight.destination);
+      return { cell: flight.destination };
+    }
+    const next = randomCell([cell, ...assigned, ...state.positions]) ?? randomCell([cell, ...assigned]) ?? randomCell([cell]);
     assigned.push(next);
     return { cell: next };
   });
@@ -116,16 +143,19 @@ function blockedCells(state) {
 }
 
 function liftedSlots(state) {
-  return new Set(state.abductions.filter(event => event.kind !== "item" && !event.pawnReturned).map(event => event.slot));
+  return new Set(state.abductions.filter(event => event.kind !== "item").map(event => event.slot));
 }
 
 function itemEffects(state) {
   return {
-    cranes: state.cranes,
-    ufos: state.ufos,
+    cranes: state.cranes.slice(),
+    ufos: state.ufos.map((ufo, index) => {
+      const flight = state.abductions.find(event => event.destination !== null && event.ufo === index);
+      return flight ? { cell: flight.destination, pickup: flight.cell, flight: flight.id } : ufo;
+    }),
     televisions: state.televisions,
-    abductions: state.abductions.map(({ id, ufo, kind, slot, cell, item, figure, message, pawnReturned }) =>
-      ({ id, ufo, kind, slot, cell, item, figure, message, pawnReturned }))
+    abductions: state.abductions.map(({ id, ufo, kind, slot, cell, item, destination, message }) =>
+      ({ id, ufo, kind, slot, cell, item, destination, message }))
   };
 }
 

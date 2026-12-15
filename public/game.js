@@ -172,10 +172,11 @@ function createBoard(size) {
 function renderPuddles(puddles, animate) {
   const counts = new Map();
   for (const { cell } of puddles) counts.set(cell, (counts.get(cell) ?? 0) + 1);
-  stops.forEach(({ puddle }, cell) => {
+  stops.forEach(({ stop, puddle }, cell) => {
     const count = counts.get(cell) ?? 0;
     const newSpill = count > Number(puddle.dataset.spills ?? 0);
     puddle.hidden = count === 0;
+    stop.classList.toggle("is-wet", count > 0);
     puddle.dataset.spills = count;
     if (!newSpill || !animate || reduction.matches || typeof puddle.animate !== "function") return;
     for (const animation of puddle.getAnimations()) animation.cancel();
@@ -210,8 +211,12 @@ function createPiece(players, index) {
   return piece;
 }
 
-function renderBoard(players, positions, event, moving, flattened, reversed, winner) {
-  const layout = pawnLayout(positions);
+function visiblePositions(positions, passengers) {
+  return positions.map((cell, slot) => passengers.has(slot) ? null : cell);
+}
+
+function renderBoard(players, positions, event, moving, flattened, pins, reversed, winner) {
+  const layout = pawnLayout(positions, pins);
   stops.forEach(({ stop, label }, cell) => {
     if (label) {
       const start = cell === (reversed ? lastCell : 0);
@@ -223,7 +228,7 @@ function renderBoard(players, positions, event, moving, flattened, reversed, win
     }
   });
   players.forEach((player, index) => {
-    if (!player || moving?.has(index)) {
+    if (!player || positions[index] === null || moving?.has(index)) {
       boardPieces[index]?.remove();
       if (!player) pawnHeadings[index] = 0;
       return;
@@ -242,7 +247,7 @@ function renderBoard(players, positions, event, moving, flattened, reversed, win
     piece.style.top = y * 100 + "%";
     piece.style.width = size * 100 + "%";
     piece.style.setProperty("--piece-depth", Math.round(y * 100));
-    pawnHeadings[index] = forwardHeading(positions[index], reversed, pawnHeadings[index]);
+    if (!pins?.[index]) pawnHeadings[index] = forwardHeading(positions[index], reversed, pawnHeadings[index]);
     piece.style.setProperty("--pawn-heading", `${pawnHeadings[index]}deg`);
     piece.classList.toggle("is-crushed", Boolean(flattened?.[index]));
     if (piece.parentNode !== tile) tile.append(piece);
@@ -546,7 +551,7 @@ async function animateDice(playback, frames, floorSounds, useWebGL = true) {
 }
 
 function renderRollHistory(visible) {
-  const history = visible?.history ?? [];
+  const history = visible?.history.slice(0, 4) ?? [];
   byId("roll-history").hidden = !history.length;
 
   const signature = JSON.stringify(history);
@@ -554,45 +559,19 @@ function renderRollHistory(visible) {
   lastHistory = signature;
   const list = byId("recent-turns");
   list.hidden = !history.length;
-  list.replaceChildren(...history.map(({ name, roll, stride, origin, landing, destination, surprise, impact, blocked, slip, abduction }) => {
+  list.replaceChildren(...history.map(({ name, roll, landing, destination, dropCell, surprise, abduction }) => {
     const row = element("li", "recent-turn");
     const number = element("span", "recent-number", roll);
     number.title = "Выпало " + roll;
-    const detail = element("div");
-    detail.append(element("strong", "recent-name", name), element("span", "recent-cell", " · итоговая клетка " + (destination ?? landing)));
-    detail.append(element("span", "recent-outcome", describeTurnMove({ origin, landing, destination })));
-    if (stride) detail.append(element("span", "recent-outcome", `Шагов после удвоения — ${stride}.`));
-    if (impact) detail.append(element("span", "recent-outcome", impact));
-    if (blocked) detail.append(element("span", "recent-outcome", blocked));
-    if (slip) detail.append(element("span", "recent-outcome", slip));
-    if (abduction) detail.append(element("span", "recent-outcome", abduction));
-    if (surprise) {
-      const effect = element("span", "recent-outcome");
-      effect.append(element("strong", "recent-surprise", surprise.name), " · " + describeSurpriseMoves(surprise));
-      detail.append(effect);
-    }
-    row.append(number, detail);
+    const nameLabel = element("strong", "recent-name", name);
+    nameLabel.title = abduction || surprise?.description || surprise?.name || name;
+    row.append(number, nameLabel, element("span", "recent-cell", `→ ${dropCell ?? destination ?? landing}`));
     return row;
   }));
 }
 
 function describeRoll(roll, stride) {
-  return stride ? `${roll} · шагов после удвоения — ${stride}` : String(roll);
-}
-
-function describeTurnMove({ origin, landing, destination = landing }) {
-  const movement = origin === undefined ? `Клетка после броска — ${landing}.`
-    : origin === landing ? `Фишка осталась на клетке ${origin}.`
-      : `Фишка с клетки ${origin} дошла до клетки ${landing}.`;
-  return destination === landing ? movement : `${movement} После сюрприза — клетка ${destination}.`;
-}
-
-function describeSurpriseMoves(surprise) {
-  if (surprise.description) return surprise.description;
-  if (!surprise.moves.length) return "Фишки остались на месте.";
-  return surprise.moves.map(({ name, from, to }) =>
-    `${name} переходит ${from === undefined ? "" : "с клетки " + from + " "}на клетку ${to}.`
-  ).join(" ");
+  return stride ? `${roll} (×2)` : String(roll);
 }
 
 function renderLastSurprise(surprise) {
@@ -601,8 +580,8 @@ function renderLastSurprise(surprise) {
     note.hidden = true;
     return;
   }
-  setText("surprise-title", `Клетка ${surprise.cell} · ${surprise.name}`);
-  setText("surprise-outcome", describeSurpriseMoves(surprise));
+  setText("surprise-title", surprise.item ? items[surprise.item] : surprise.name);
+  note.title = surprise.description ?? "";
   note.hidden = false;
 }
 
@@ -665,19 +644,20 @@ function nearestHeading(heading, next) {
   return next + 360 * Math.round((heading - next) / 360);
 }
 
-function walkFrames(playback, to, index, bounds, direct, diePoint) {
-  const from = playback.positions;
+function walkFrames(playback, to, index, bounds, direct, diePoint, distances) {
+  const from = visiblePositions(playback.positions, playback.passengers);
+  to = visiblePositions(to, playback.passengers);
   const start = from[index];
   const change = to[index] - start;
   const distance = direct ? 1 : Math.abs(change);
   const step = direct ? change : Math.sign(change);
   let heading = pawnHeadings[index];
-  let startPoint = pawnPoint(start, pawnLayout(from)[index], bounds);
+  const originalLayout = pawnLayout(from, playback.pins);
+  let startPoint = pawnPoint(start, originalLayout[index], bounds);
   const movement = [{ ...pawnFrame(startPoint), offset: 0 }];
-  const endLayout = pawnLayout(to);
-  const flattenedAtLanding = to.flatMap((cell, slot) =>
-    slot !== index && cell === to[index] && from[slot] === cell && playback.flattened[slot]
-      ? [pawnPoint(cell, endLayout[slot], bounds)] : []);
+  const endLayout = pawnLayout(to, playback.pins);
+  const frozen = from.flatMap((position, slot) => slot !== index && playback.flattened[slot] && position !== null
+    ? [pawnPoint(position, originalLayout[slot], bounds)] : []);
   const sprites = [];
   const ready = 'url("monsters-overhead.webp")';
   const stepLeft = 'url("monsters-step-left.webp")';
@@ -689,9 +669,26 @@ function walkFrames(playback, to, index, bounds, direct, diePoint) {
     const landing = from.slice();
     landing[index] = cell;
     const finalStep = cell === to[index];
-    const endPoint = pawnPoint(cell, (finalStep ? endLayout : pawnLayout(landing))[index], bounds);
-    const aroundPawn = finalStep && flattenedAtLanding.map(point => walkDetour(startPoint, endPoint, point)).find(frames => frames.length);
-    const detour = aroundPawn || (diePoint ? walkDetour(startPoint, endPoint, diePoint) : []);
+    const endPoint = pawnPoint(cell, (finalStep ? endLayout : pawnLayout(landing, playback.pins))[index], bounds);
+    const crossing = from.some((position, slot) => {
+      if (slot === index || position === null || playback.flattened[slot]) return false;
+      if (distances[slot]) return Math.sign(to[slot] - position) === -Math.sign(step) &&
+        Math.min(position, to[slot]) <= Math.max(previous, cell) && Math.max(position, to[slot]) >= Math.min(previous, cell);
+      return position === cell || position === previous;
+    });
+    const detour = frozen.map(point => walkDetour(startPoint, endPoint, point)).find(frames => frames.length) ??
+      (diePoint ? walkDetour(startPoint, endPoint, diePoint) : []);
+    if (crossing && !detour.length) {
+      const dx = endPoint.x - startPoint.x;
+      const dy = endPoint.y - startPoint.y;
+      const length = Math.hypot(dx, dy) || 1;
+      const clearance = endPoint.width * .35 / length;
+      detour.push({ ...pawnFrame({
+        x: (startPoint.x + endPoint.x) / 2 - dy * clearance,
+        y: (startPoint.y + endPoint.y) / 2 + dx * clearance,
+        width: endPoint.width
+      }), offset: .5 });
+    }
     for (const frame of detour) {
       movement.push({ ...frame, offset: (stride + frame.offset) / distance });
     }
@@ -706,9 +703,9 @@ function walkFrames(playback, to, index, bounds, direct, diePoint) {
     sprites.push(
       { backgroundImage: ready, rotate: original, transform: "none", offset: stride / distance, easing: "ease-out" },
       { backgroundImage: ready, rotate, transform: "none", offset: (stride + .14) / distance, easing: "ease-out" },
-      { backgroundImage: stepLeft, rotate, transform: "rotate(-4deg) scale(1.04)", offset: (stride + .29) / distance, easing: "ease-in" },
+      { backgroundImage: stepLeft, rotate, transform: "rotate(-4deg)", offset: (stride + .29) / distance, easing: "ease-in" },
       { backgroundImage: ready, rotate, transform: "none", offset: (stride + .52) / distance, easing: "ease-out" },
-      { backgroundImage: stepRight, rotate, transform: "rotate(4deg) scale(1.04)", offset: (stride + .77) / distance, easing: "ease-in" }
+      { backgroundImage: stepRight, rotate, transform: "rotate(4deg)", offset: (stride + .77) / distance, easing: "ease-in" }
     );
   }
 
@@ -742,7 +739,8 @@ function pause(playback, duration) {
 async function animatePawns(playback, target, duration, { directSlot = null, diePose = null, slips = [] } = {}) {
   const layer = byId("moving-pieces");
   const bounds = layer.getBoundingClientRect();
-  const from = playback.positions;
+  const from = visiblePositions(playback.positions, playback.passengers);
+  const arrival = visiblePositions(target, playback.passengers);
   const previousStep = index => index === directSlot ? from[index] : target[index] - Math.sign(target[index] - from[index]);
   if (!playback.motion || !bounds.width || !bounds.height) {
     await pause(playback, duration);
@@ -756,19 +754,38 @@ async function animatePawns(playback, target, duration, { directSlot = null, die
     x: (dieCenter.x - bounds.left) * 100 / bounds.width,
     y: (dieCenter.y - bounds.top) * 100 / bounds.height
   };
-  const startLayout = pawnLayout(from);
-  const endLayout = pawnLayout(target);
+  const startLayout = pawnLayout(from, playback.pins);
+  const endLayout = pawnLayout(arrival, playback.pins);
   const distances = from.map((cell, index) => {
-    if (cell === target[index]) return 0;
+    if (cell === arrival[index] || cell === null) return 0;
     return index === directSlot ? 1 : Math.abs(target[index] - cell);
   });
   const longest = Math.max(...distances);
   const stepDuration = longest ? duration / longest : 0;
+  const passing = new Map();
+  from.forEach((cell, index) => {
+    if (cell === null || distances[index] || playback.flattened[index]) return;
+    from.forEach((origin, other) => {
+      const distance = Math.abs(cell - origin);
+      if (!distances[other] || other === directSlot || !distance ||
+          Math.sign(cell - origin) !== Math.sign(target[other] - origin) || distance >= distances[other]) return;
+      const previous = cell - Math.sign(cell - origin);
+      const start = pointOnCell(previous, [.5, .5], bounds);
+      const end = pointOnCell(cell, [.5, .5], bounds);
+      const dx = end.x - start.x;
+      const dy = end.y - start.y;
+      const length = Math.hypot(dx, dy) || 1;
+      const offset = (distance - .12) / longest;
+      const sidestep = pawnPoint(cell, startLayout[index], bounds).width * .53;
+      const pass = { offset, x: dy / length * sidestep, y: -dx / length * sidestep };
+      if (!passing.has(index) || passing.get(index).offset > offset) passing.set(index, pass);
+    });
+  });
   const moving = playback.players.flatMap((player, index) => {
-    if (!player) return [];
+    if (!player || from[index] === null || playback.flattened[index]) return [];
     const start = startLayout[index];
     const end = endLayout[index];
-    return distances[index] || start.x !== end.x || start.y !== end.y || start.size !== end.size ? [index] : [];
+    return distances[index] || passing.has(index) || start.x !== end.x || start.y !== end.y ? [index] : [];
   });
   playback.moving = new Set(moving);
   render();
@@ -786,20 +803,30 @@ async function animatePawns(playback, target, duration, { directSlot = null, die
     let moveDuration = stepDuration;
     let delay = 0;
     if (distances[index]) {
-      ({ movement: frames, sprites, heading } = walkFrames(playback, target, index, bounds, index === directSlot, diePoint));
+      ({ movement: frames, sprites, heading } = walkFrames(playback, target, index, bounds, index === directSlot, diePoint, distances));
       easing = "linear";
       moveDuration *= distances[index];
+    } else if (passing.has(index)) {
+      const { offset, x, y } = passing.get(index);
+      const delta = .55 / longest;
+      frames = [
+        { ...pawnFrame(first), offset: 0 },
+        { ...pawnFrame(first), offset: Math.max(0, offset - delta) },
+        { ...pawnFrame({ ...first, x: first.x + x, y: first.y + y }), offset },
+        { ...pawnFrame(first), offset: Math.min(1, offset + delta) },
+        { ...pawnFrame(last), offset: 1 }
+      ];
+      moveDuration = duration;
     } else {
       frames = [pawnFrame(first), pawnFrame(last)];
       const morePawns = target.filter(cell => cell === target[index]).length > from.filter(cell => cell === from[index]).length;
-      if (morePawns) delay = Math.max(0, duration - stepDuration * (playback.flattened[index] ? 2 : 1));
-      if (!playback.flattened[index]) {
+      if (morePawns) delay = Math.max(0, duration - stepDuration);
+      if (stepDuration) {
         const lean = Math.sign(last.x - first.x) * 9;
         sprites = [
           { transform: "none", offset: 0 },
-          { transform: `rotate(${-lean / 2}deg) scale(1.09, .90)`, offset: .19 },
-          { transform: `translateY(-9%) rotate(${lean}deg) scale(.96, 1.05)`, offset: .47 },
-          { transform: "scale(1.08, .93)", offset: .81 },
+          { transform: `rotate(${-lean / 2}deg)`, offset: .19 },
+          { transform: `translateY(-9%) rotate(${lean}deg)`, offset: .47 },
           { transform: "none", offset: 1 }
         ];
       }
@@ -893,11 +920,12 @@ function animateBlocked(playback, blocks, pose) {
   return Promise.all(animations);
 }
 
-function recoverPawns(playback, slots) {
+async function recoverPawns(playback, slots) {
   for (const slot of slots) playback.flattened[slot] = false;
   playback.phase = "recover";
   render();
-  return pause(playback, playback.timing.recovery);
+  await pause(playback, playback.timing.recovery);
+  if (turnPlayback === playback) for (const slot of slots) playback.pins[slot] = null;
 }
 
 function clearTurnLayers() {
@@ -968,6 +996,7 @@ async function reactToDie(playback, rollFrames, { slot, progress, warningProgres
   if (lead) await pause(playback, lead);
   if (turnPlayback !== playback) return;
   if (!playback.flattened[slot]) playSound("pawn-crushed", { signal: playback.controller.signal });
+  playback.pins[slot] ??= pawnLayout(playback.positions, playback.pins)[slot];
   playback.flattened[slot] = true;
   boardPieces[slot]?.classList.add("is-crushed");
 }
@@ -1094,43 +1123,60 @@ async function animateTaxi(playback, slot, destination, walkDuration) {
 
   const step = Math.sign(destination - from);
   const distance = Math.abs(destination - from);
-  const boarding = playback.timing.taxi / 2;
-  const frames = Array.from({ length: distance + 1 }, (_, index) => {
-    const cell = from + step * index;
-    const { x, y } = pointOnCell(cell, [.5, .5], bounds);
-    const next = index === distance ? cell : cell + step;
-    const facing = (columnOf(next, boardSize) - columnOf(cell, boardSize)) || previousFacing(cell, step);
-    return {
-      left: `${x}%`, top: `${y}%`, transform: `translate(-50%, -50%) scaleX(${facing})`,
-      offset: (boarding + walkDuration * index / distance) / duration
-    };
+  const route = Array.from({ length: distance + 1 }, (_, index) =>
+    pointOnCell(from + step * index, [.5, .5], bounds));
+  const first = route[0];
+  const last = route.at(-1);
+  const horizontal = route[1].x - first.x;
+  const entryLeft = horizontal ? horizontal > 0 : step > 0;
+  const approach = entryLeft ? 0 : 180;
+  const enterTime = playback.timing.taxi * .42;
+  const boardTime = playback.timing.taxi * .09;
+  const exitTime = playback.timing.taxi - enterTime - 2 * boardTime;
+  const outside = 12 + playback.players[slot].taxis * 5;
+  const entry = { x: entryLeft ? -outside : 100 + outside, y: first.y };
+  const exit = { x: entryLeft ? 100 + outside : -outside, y: last.y };
+  const heading = (start, end) => Math.atan2(end.y - start.y, end.x - start.x) * 180 / Math.PI;
+  const frame = (point, angle, offset) => ({
+    left: `${point.x}%`, top: `${point.y}%`, rotate: `${angle}deg`, ...(offset === undefined ? {} : { offset })
   });
-  const first = frames[0];
-  const last = frames.at(-1);
-  frames.unshift({ ...first, offset: 0, opacity: 0, translate: "-45% 28%" },
-    { ...first, offset: first.offset * .72, opacity: 1, translate: "0 0" });
-  frames.push({ ...last, offset: 1, opacity: 0, translate: "46% -24%" });
-
+  let angle = approach;
+  const drive = route.map((point, index) => {
+    if (index > 0) angle = nearestHeading(angle, heading(route[index - 1], point));
+    return frame(point, angle, index / distance);
+  });
+  const tray = element("div", "taxi-run");
   const taxi = element("span", "board-taxi");
-  const rider = createPiece(playback.players, slot);
-  rider.classList.add("taxi-rider");
-  taxi.style.setProperty("--convoy", Math.min(playback.players[slot].taxis - 1, 3));
-  const train = playback.players[slot].taxis > 1 ? element("span", "taxi-convoy") : null;
-  if (train) taxi.append(train);
-  taxi.append(rider);
-  layer.append(taxi);
-  playback.moving.add(slot);
-  render();
-  try {
-    await playFrames(playback, taxi, frames, { duration, fill: "both", easing: "linear" });
-  } finally {
-    taxi.remove();
+  for (let car = 1; car < Math.min(playback.players[slot].taxis, 4); car++) {
+    const tail = element("span", "taxi-convoy");
+    tail.style.left = `${-76 * car}%`;
+    taxi.append(tail);
   }
-}
-
-function previousFacing(cell, step) {
-  if (cell - step < 0 || cell - step > lastCell) return step;
-  return Math.sign(columnOf(cell, boardSize) - columnOf(cell - step, boardSize)) || step;
+  tray.append(taxi);
+  layer.append(tray);
+  try {
+    await playFrames(playback, taxi, [frame(entry, approach), frame(first, approach)],
+      { duration: enterTime, fill: "forwards", easing: "ease-out" });
+    if (turnPlayback !== playback) return;
+    const pawn = boardPieces[slot];
+    if (pawn?.isConnected) {
+      await playFrames(playback, pawn, [{ opacity: 1 }, { opacity: 0 }], { duration: boardTime });
+    } else await pause(playback, boardTime);
+    if (turnPlayback !== playback) return;
+    playback.moving.add(slot);
+    render();
+    await playFrames(playback, taxi, drive, { duration: walkDuration, fill: "forwards", easing: "linear" });
+    if (turnPlayback !== playback) return;
+    playback.positions[slot] = destination;
+    playback.moving.delete(slot);
+    render();
+    await pause(playback, boardTime);
+    if (turnPlayback !== playback) return;
+    await playFrames(playback, taxi, [frame(last, angle), frame(exit, nearestHeading(angle, approach))],
+      { duration: exitTime, fill: "forwards", easing: "ease-in" });
+  } finally {
+    tray.remove();
+  }
 }
 
 async function playTurn(previous, snapshot) {
@@ -1146,7 +1192,7 @@ async function playTurn(previous, snapshot) {
     players: snapshot.players,
     summary,
     timing: snapshot.timing,
-    diceScale: previous.diceScale ?? 1,
+    diceScale: snapshot.rollScale ?? previous.diceScale ?? 1,
     diceEffects: previous.diceEffects,
     reversed: Boolean(previous.reversed),
     positions: previous.positions.slice(),
@@ -1157,6 +1203,8 @@ async function playTurn(previous, snapshot) {
     moving: new Set(),
     slips: [],
     flattened: previous.flattened.slice(),
+    pins: (previous.flattenedAt ?? initialPlayers).slice(),
+    passengers: new Set((previous.effects?.abductions ?? []).filter(event => event.kind !== "item").map(event => event.slot)),
     crushed: snapshot.hits.some(hit => hit.slot === active),
     phase: firstThrow ? "launch" : "dice",
     roll: snapshot.lastRoll,
@@ -1261,23 +1309,15 @@ function receiveState(snapshot, mayAnimate) {
   }
 }
 
-function turnMessage({ phase, summary, landing, event }) {
+function turnMessage({ phase, summary, landing }) {
   switch (phase) {
-    case "launch": return "Кубик вылетает на поле.";
-    case "dice": return "Кубик катится по полю.";
-    case "result": return summary.origin === landing
-      ? `Фишка остаётся на клетке ${landing}.`
-      : `Фишка пойдёт с клетки ${summary.origin} на клетку ${landing}.`;
-    case "recover": return "Придавленные фишки встают.";
-    case "walk": return summary.origin === landing ? `Фишка остаётся на клетке ${landing}.` : `Фишка идёт на клетку ${landing}.`;
-    case "taxi": return `Такси везёт фишку на клетку ${landing}.`;
-    case "surprise": return event.item ? event.description : `Фишка открыла сюрприз на клетке ${event.cell}.`;
-    case "effect": return describeTurnMove(summary);
-    case "abduction": return summary.abduction;
-    case "slip": return turnPlayback.slips.map(slip => slip.message).join(" ");
-    case "blocked": return turnPlayback.blocks.map(({ slot, from, cell, reason }) =>
-      `${reason === "ufo" ? "НЛО унесло" : "Кубик закрыл"} клетку ${cell}. Фишка игрока ${turnPlayback.players[slot].name} остановилась на клетке ${from}.`
-    ).join(" ");
+    case "launch":
+    case "dice": return "";
+    case "taxi": return `Такси → ${landing}`;
+    case "abduction": return summary.ufoCells?.length ? `НЛО → ${summary.ufoCells.join(", ")}` : "НЛО забрало предмет";
+    case "slip": return "Лужа";
+    case "blocked": return `Преграда · ${turnPlayback.blocks[0].cell}`;
+    default: return `${summary.origin} → ${phase === "effect" ? summary.destination : landing}`;
   }
 }
 
@@ -1285,20 +1325,19 @@ function renderTurnResult(visible) {
   const summary = turnPlayback?.summary ?? visible?.history[0];
   const rolling = ["launch", "dice"].includes(turnPlayback?.phase);
   const title = rolling ? `${summary.name} · бросок` : summary
-    ? `${summary.name} · выпало ${describeRoll(summary.roll, summary.stride)}` : "Первый бросок";
+    ? `${summary.name} · ${describeRoll(summary.roll, summary.stride)}` : "Первый бросок";
   setText("turn-result", title);
-  setText("log", turnPlayback ? turnMessage(turnPlayback) : summary ? describeTurnMove(summary) : "Кубик вылетит на поле автоматически.");
+  setText("log", turnPlayback ? turnMessage(turnPlayback) : summary ? `${summary.origin} → ${summary.destination}` : "");
   renderLastSurprise(turnPlayback ? turnPlayback.surprise : visible?.lastSurprise);
 
-  const messages = rolling || !summary ? []
-    : [summary.impact, ...(!turnPlayback ? [summary.blocked, summary.slip, summary.abduction] : [])].filter(Boolean);
   const notes = byId("turn-notes");
-  notes.hidden = !messages.length;
-  const signature = messages.join("\n");
-  if (notes.dataset.messages !== signature) {
-    notes.dataset.messages = signature;
-    notes.replaceChildren(...messages.map(message => element("li", null, message)));
-  }
+  const message = turnPlayback || !summary ? "" : [
+    summary.impact && "Удар кубика", summary.slip && "Лужа", summary.blocked && "Преграда",
+    summary.ufoCells?.length ? `НЛО → ${summary.ufoCells.join(", ")}` : summary.abduction && "НЛО забрало предмет"
+  ].filter(Boolean).join(" · ");
+  notes.hidden = !message;
+  notes.title = [summary?.impact, summary?.slip, summary?.blocked, summary?.abduction].filter(Boolean).join(" ");
+  setText("turn-notes", message);
   const itemNotice = byId("item-notice");
   itemNotice.hidden = Boolean(turnPlayback || !visible?.log);
   setText("item-notice", visible?.log ?? "");
@@ -1311,7 +1350,7 @@ function renderRollPrompt() {
   prompt.hidden = !opening && boardRoll.disabled && !rollRequested;
   if (prompt.hidden) return;
   if (!opening) {
-    setText("roll-prompt", rollRequested ? "Готовим бросок…" : "Нажмите на кубик или оттяните и отпустите его.");
+    setText("roll-prompt", rollRequested ? "Бросок…" : "Бросьте кубик");
     return;
   }
   const remaining = rollDeadline - performance.now();
@@ -1404,7 +1443,7 @@ function render() {
   const diceEffects = turnPlayback?.diceEffects ?? visible?.diceEffects ?? {};
   const effects = Object.entries(diceEffectNames).flatMap(([effect, name]) => {
     const remaining = diceEffects[effect];
-    return remaining ? [`${name} — ещё ${remaining} ${remaining === 1 ? "бросок" : "броска"}`] : [];
+    return remaining ? [`${name} · ${remaining}`] : [];
   });
   const diceStatus = byId("dice-effects");
   diceStatus.hidden = !effects.length || winner !== null;
@@ -1417,13 +1456,11 @@ function render() {
         : players[current] ? "Ходит " + players[current].name : "Завершаем ход…")
         : "Ждём готовности игроков");
   const world = turnPlayback?.effects ?? visible?.effects;
-  const hidden = new Set(turnPlayback?.moving);
-  for (const event of world?.abductions ?? []) {
-    if (event.kind !== "item" && !event.pawnReturned) hidden.add(event.slot);
-  }
-  renderBoard(players, positions, turnPlayback ? turnPlayback.event : visible?.lastEvent, hidden, turnPlayback?.flattened ?? visible?.flattened, reversed, winner);
+  const passengers = new Set((world?.abductions ?? []).filter(event => event.kind !== "item").map(event => event.slot));
+  renderBoard(players, visiblePositions(positions, passengers), turnPlayback ? turnPlayback.event : visible?.lastEvent, turnPlayback?.moving,
+    turnPlayback?.flattened ?? visible?.flattened, turnPlayback?.pins ?? visible?.flattenedAt, reversed, winner);
   const reward = turnPlayback?.phase === "surprise" && turnPlayback.event?.item ? turnPlayback.event : null;
-  ItemView.renderBoardEffects(stops, world, boardSize, pointOnCell, monster, reward);
+  ItemView.renderBoardEffects(stops, world, boardSize, pointOnCell, reward);
   renderPlayers(players, positions, started && winner === null ? current : -1, started);
 
   diceLaunch.hidden = !launching || !turnPlayback.motion;

@@ -25,10 +25,9 @@ const GameShared = (() => {
     soft: "Мягкий кубик",
     double: "Кубик-удвоитель"
   });
-  // Keep the same spacing when a flattened pawn stands back up.
-  const pawnSizes = [.72, .46, .43, .43, .30, .30];
+  const pawnSize = .68;
 
-  function pawnLayout(positions) {
+  function pawnLayout(positions, pinned = []) {
     const groups = new Map();
     positions.forEach((cell, slot) => {
       if (cell === null) return;
@@ -44,17 +43,22 @@ const GameShared = (() => {
       const columns = Math.ceil(count / rows);
       const row = Math.floor(index / columns);
       const inRow = Math.min(columns, count - row * columns);
-      const columnGap = columns === 3 ? .33 : .49;
-      const rowGap = .47;
+      const columnGap = columns === 3 ? .37 : .52;
+      const rowGap = .50;
+      if (pinned[slot]) return pinned[slot];
+      const x = .5 + (index % columns - (inRow - 1) / 2) * columnGap;
+      const y = .5 + (row - (rows - 1) / 2) * rowGap;
+      const occupied = group.flatMap(member => pinned[member] ? [pinned[member]] : []);
+      const overlap = occupied.find(point => Math.hypot(point.x - x, point.y - y) < .33);
       return {
-        x: .5 + (index % columns - (inRow - 1) / 2) * columnGap,
-        y: .5 + (row - (rows - 1) / 2) * rowGap,
-        size: pawnSizes[count - 1]
+        x: overlap ? Math.max(.10, Math.min(.90, overlap.x + (x >= overlap.x ? .40 : -.40))) : x,
+        y,
+        size: pawnSize
       };
     });
   }
 
-  return { figures, minPlayers, maxPlayers, items, diceEffectNames, pawnLayout };
+  return { figures, minPlayers, maxPlayers, items, diceEffectNames, pawnLayout, pawnSize };
 })();
 
 if (typeof module !== "undefined") module.exports = GameShared;

@@ -15,58 +15,55 @@
   position: absolute;
   display: block;
   left: 50%;
-  bottom: 10%;
-  translate: -50% 0;
+  top: 50%;
+  translate: -50% -50%;
   aspect-ratio: 1;
 }
 .construction-base {
   width: 82%;
-  height: 54%;
+  height: 82%;
   border: clamp(1px, .34cqi, 3px) dashed #f8cb6b;
   border-radius: 22%;
   background: #734f37d9;
-  transform: perspective(95px) rotateX(28deg);
   box-shadow: inset 0 2px 6px #3822199e;
 }
 .construction-home {
   --house: 1;
   width: calc(60% + 33% * var(--house));
-  bottom: 5%;
   background: url("item-house.webp") center / contain no-repeat;
-  clip-path: inset(calc(86% - 23% * var(--house)) 0 0);
-  transform-origin: center bottom;
+  clip-path: inset(max(0%, calc(52% - 15% * var(--house))) round 12%);
   transition: width 570ms cubic-bezier(.27, 1.18, .4, 1), clip-path 460ms ease;
 }
-[data-stage="0"] .construction-home { width: 50%; clip-path: inset(100% 0 0); }
+[data-stage="0"] .construction-home { width: 50%; clip-path: inset(50%); }
 [data-stage="2"] .construction-home { --house: 2; }
 [data-stage="3"] .construction-home { --house: 3; }
-[data-stage="4"] .construction-home { --house: 4; width: 216%; bottom: -7%; }
+[data-stage="4"] .construction-home { --house: 4; width: 215%; }
 [data-house="plum"] .construction-home { background-image: url("item-house-plum.webp"); }
 [data-house="mint"] .construction-home { background-image: url("item-house-mint.webp"); }
 .construction-crane {
-  width: 152%;
-  translate: -63% 0;
-  background: url("item-crane.webp") center bottom / contain no-repeat;
-  transform-origin: 60% 90%;
+  width: 178%;
+  background: url("item-crane.webp") center / contain no-repeat;
+  transform-origin: 37% 50%;
   animation: crane-swing 3.8s ease-in-out infinite alternate;
   transition: opacity 460ms, scale 460ms;
 }
 [data-stage="4"] .construction-crane { opacity: 0; scale: .7; animation: none; }
-@keyframes crane-swing { from { rotate: -5deg; } to { rotate: 5deg; } }
+@keyframes crane-swing { from { rotate: -20deg; } to { rotate: 24deg; } }
 
 .ufo-over-board, .ufo-cargo { transition: left 660ms ease-in-out, top 660ms ease-in-out; }
 .ufo-over-board { z-index: 4; }
+.ufo-over-board[data-flight] { transition-duration: 900ms; transition-delay: 150ms; }
 .ufo-ship {
   position: absolute;
-  inset: -68% -22% 30%;
+  inset: -17%;
   background: url("item-ufo.webp") center / contain no-repeat;
   animation: saucer-bob 1.9s ease-in-out infinite alternate;
 }
 .ufo-light {
   position: absolute;
-  inset: -15% -3% 7%;
-  clip-path: polygon(38% 0, 62% 0, 100% 100%, 0 100%);
-  background: linear-gradient(180deg, #f8f5a1b0, #9cf0c451);
+  inset: -34%;
+  border-radius: 50%;
+  background: radial-gradient(circle, #f9f5a2a3, #9cf0c44f 45%, transparent 68%);
   animation: saucer-bob 1.9s ease-in-out infinite alternate;
 }
 .ufo-cargo { z-index: 5; }
@@ -75,15 +72,8 @@
   inset: -28% 20% 68%;
   animation: cargo-rise 740ms cubic-bezier(.2, .75, .36, 1) both;
 }
-.ufo-cargo-load .monster { position: absolute; inset: 0; }
-.ufo-cargo-tile {
-  box-shadow: 0 3px 4px #39222a99;
-  border: 2px solid #e8ba8d;
-  border-radius: 16%;
-  background: #ad7955;
-}
 .ufo-cargo.returning .ufo-cargo-load { animation: cargo-return 460ms ease-in both; }
-@keyframes saucer-bob { to { translate: 0 -12%; } }
+@keyframes saucer-bob { to { scale: 1.07; } }
 @keyframes cargo-rise {
   from { transform: translateY(145%) scale(1.05); }
   to { transform: translateY(-38%) rotate(-12deg) scale(.8); }
@@ -142,31 +132,21 @@
   to { transform: translate(-50%, -155%) scale(.88); opacity: 0; }
 }
 
+.taxi-run { position: absolute; inset: 0; overflow: hidden; }
 .board-taxi {
   width: calc(145% / var(--board-size));
   aspect-ratio: 1.55;
   position: absolute;
   isolation: isolate;
+  transform: translate(-50%, -50%);
   background: url("item-autopilot.webp") center / contain no-repeat;
 }
-.taxi-rider {
-  left: 53%;
-  top: 39%;
-  width: 47%;
-  animation: taxi-board 820ms ease both;
-  pointer-events: none;
-}
-.taxi-rider::before { display: none; }
 .taxi-convoy {
   position: absolute;
   z-index: -1;
-  inset: 0 auto 0 calc(-38% - 12% * var(--convoy));
-  width: 87%;
+  inset: 0 auto 0 0;
+  width: 76%;
   background: url("item-autopilot.webp") center / contain no-repeat;
-}
-@keyframes taxi-board {
-  from { translate: -62% 86%; scale: .95; opacity: .15; }
-  45%, to { translate: 0 0; scale: .68; opacity: 1; }
 }
 
 .crane-picker {
@@ -245,5 +225,5 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .board-items *, .taxi-rider { animation: none !important; transition: none !important; }
+  .board-items * { animation: none !important; transition: none !important; }
 }

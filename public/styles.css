@@ -216,6 +216,7 @@ h2 { margin: 0; font-size: 24px; line-height: 1.12; }
 }
 .turn-result { margin: 0; color: var(--accent); font-size: 16px; font-weight: 900; }
 .turn-detail { margin: 4px 0 0; font-size: 14px; }
+.turn-detail:empty { display: none; }
 .surprise-note {
   margin: 8px 0 0;
   padding-top: 8px;
@@ -225,9 +226,7 @@ h2 { margin: 0; font-size: 24px; line-height: 1.12; }
   overflow-wrap: anywhere;
 }
 .surprise-note strong { color: var(--accent); }
-.surprise-note span { display: block; }
-.turn-notes { margin: 8px 0 0; padding-inline-start: 18px; font-size: 14px; }
-.turn-notes li + li { margin-top: 4px; }
+.turn-notes { margin: 5px 0 0; color: var(--muted); font-size: 12px; }
 
 .board {
   position: relative;
@@ -412,10 +411,11 @@ h2 { margin: 0; font-size: 24px; line-height: 1.12; }
 .water-puddle {
   position: absolute;
   inset: 2%;
-  z-index: 2;
+  z-index: 4;
   pointer-events: none;
   background: url("puddle-overhead.webp") 0 100% / 300% 200% no-repeat;
 }
+.stop.is-wet .stop-number { opacity: 0; }
 .puddle-splash {
   position: absolute;
   z-index: 1;
@@ -738,10 +738,10 @@ fieldset { margin: 1px 0 4px; padding: 0; border: 0; min-width: 0; }
 .recent-turns { display: grid; gap: 7px; margin: 11px 0 0; padding: 0; list-style: none; }
 .recent-turn {
   display: grid;
-  grid-template-columns: 31px minmax(0, 1fr);
-  align-items: start;
-  gap: 9px;
-  padding: 8px 9px;
+  grid-template-columns: 26px minmax(0, 1fr) max-content;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 7px;
   background: var(--input);
   border: 1px solid var(--line);
   border-radius: 12px 14px 11px 13px;
@@ -749,17 +749,15 @@ fieldset { margin: 1px 0 4px; padding: 0; border: 0; min-width: 0; }
 .recent-number {
   display: grid;
   place-items: center;
-  min-height: 30px;
+  min-height: 26px;
   border-radius: 10px 11px 9px 10px;
   background: var(--accent-wash);
   color: var(--accent);
   font-size: 17px;
   font-weight: 1000;
 }
-.recent-name, .recent-cell { overflow-wrap: anywhere; }
-.recent-cell, .recent-outcome { color: var(--muted); font-size: 12px; }
-.recent-outcome { display: block; margin-top: 4px; overflow-wrap: anywhere; }
-.recent-surprise { color: var(--ink); font-weight: 950; }
+.recent-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.recent-cell { color: var(--muted); font-size: 12px; white-space: nowrap; }
 
 .toast {
   position: fixed; z-index: 3; bottom: 20px; left: 50%; transform: translateX(-50%); width: max-content;

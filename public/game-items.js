@@ -54,7 +54,7 @@ const ItemView = (() => {
     return element;
   }
 
-  function renderBoardEffects(stops, effects, size, pointOnCell, monster, reward) {
+  function renderBoardEffects(stops, effects, size, pointOnCell, reward) {
     const bounds = layer.getBoundingClientRect();
     if (!bounds.width || !bounds.height) return;
     const seen = new Set();
@@ -74,17 +74,19 @@ const ItemView = (() => {
       site.dataset.stage = stage;
       site.dataset.house = style;
     }
-    for (const [index, { cell }] of (effects?.ufos ?? []).entries()) {
+    for (const [index, { cell, flight }] of (effects?.ufos ?? []).entries()) {
       const key = `ufo-${index}`;
       seen.add(key);
-      place(key, "ufo-over-board", point(cell), element => {
+      const ship = place(key, "ufo-over-board", point(cell), element => {
         element.append(node("span", "ufo-light"), node("span", "ufo-ship"));
       });
+      if (flight) ship.dataset.flight = flight;
+      else delete ship.dataset.flight;
     }
     const loads = new Map();
-    for (const { id, kind, cell, item, figure, ufo, pawnReturned } of effects?.abductions ?? []) {
+    for (const { id, kind, cell, item, ufo } of effects?.abductions ?? []) {
       if (kind === "cell") holes.add(cell);
-      if (pawnReturned) continue;
+      if (kind !== "item") continue;
       const key = `cargo-${id}`;
       seen.add(key);
       const target = effects.ufos[ufo]?.cell ?? cell;
@@ -93,14 +95,8 @@ const ItemView = (() => {
       loads.set(ufo, load + 1);
       position.x += (load % 2 === 0 ? 1 : -1) * Math.ceil(load / 2) * 32 / size;
       place(key, "ufo-cargo", position, element => {
-        const cargo = node("span", "ufo-cargo-load");
-        if (kind === "item") {
-          cargo.classList.add("item-art");
-          cargo.dataset.item = item;
-        } else {
-          if (kind === "cell") cargo.classList.add("ufo-cargo-tile");
-          cargo.append(monster(figure));
-        }
+        const cargo = node("span", "ufo-cargo-load item-art");
+        cargo.dataset.item = item;
         element.append(cargo);
       });
     }
@@ -141,7 +137,10 @@ const ItemView = (() => {
   function drawSprite(file, x, y, width, height = width) {
     const image = sprite(file);
     if (!image.complete || !image.naturalWidth) return false;
-    miniature.drawImage(image, x - width / 2, y - height / 2, width, height);
+    const scale = Math.min(width / image.naturalWidth, height / image.naturalHeight);
+    const w = image.naturalWidth * scale;
+    const h = image.naturalHeight * scale;
+    miniature.drawImage(image, x - w / 2, y - h / 2, w, h);
     return true;
   }
 
@@ -164,6 +163,7 @@ const ItemView = (() => {
 
   function drawCells(replay, effects, revealed, reversed) {
     const holes = new Set(effects.abductions.filter(event => event.kind === "cell").map(event => event.cell));
+    const wet = new Set(replay.puddles.map(({ cell }) => cell));
     miniature.fillStyle = "#342c37";
     miniature.fillRect(0, 0, SIZE, SIZE);
     for (let cell = 0; cell < 100; cell++) {
@@ -177,7 +177,7 @@ const ItemView = (() => {
       miniature.textAlign = "center";
       miniature.font = "8px system-ui";
       miniature.fillStyle = "#483734";
-      miniature.fillText(cell, x, y + 3);
+      if (!wet.has(cell) && !holes.has(cell)) miniature.fillText(cell, x, y + 3);
     }
     for (const { cell } of replay.puddles) {
       const [x, y] = tilePoint(cell);
@@ -194,23 +194,22 @@ const ItemView = (() => {
     }
   }
 
-  function drawBoardProps(effects, phase) {
+  function drawBoardProps(effects, phase, newFlights) {
     for (const { cell, stage, style } of effects.cranes) {
       const [x, y] = tilePoint(cell);
       const house = style === "brick" ? "item-house.webp" : `item-house-${style}.webp`;
-      if (stage) drawSprite(house, x, y - stage * 2, TILE * (.7 + stage * .27));
-      if (stage < 4) drawSprite("item-crane.webp", x, y - TILE * .4, TILE * 1.25);
+      if (stage) drawSprite(house, x, y, TILE * (.7 + stage * .33));
+      if (stage < 4) drawSprite("item-crane.webp", x, y, TILE * 1.55);
     }
-    for (const { cell } of effects.ufos) {
-      const [x, y] = tilePoint(cell);
-      drawSprite("item-ufo.webp", x, y - 10, TILE * 1.28);
+    for (const { cell, pickup, flight } of effects.ufos) {
+      const [x, y] = newFlights.includes(flight) ? along(pickup, cell, phase, true) : tilePoint(cell);
+      drawSprite("item-ufo.webp", x, y, TILE * 1.28);
     }
-    for (const { kind, cell, item, figure, ufo, pawnReturned } of effects.abductions) {
-      if (pawnReturned) continue;
+    for (const { kind, cell, item, ufo } of effects.abductions) {
+      if (kind !== "item") continue;
       const [x, y] = tilePoint(effects.ufos[ufo]?.cell ?? cell);
       const raised = y - phase * 25;
-      if (kind === "item") drawSprite(item === "water" ? "inventory-water.webp" : `item-${item}.webp`, x, raised, 15);
-      else drawPawn(figure, x, raised, TILE * .71, false);
+      drawSprite(item === "water" ? "inventory-water.webp" : `item-${item}.webp`, x, raised, 15);
     }
   }
 
@@ -235,7 +234,9 @@ const ItemView = (() => {
     const { launch, diceEnd, walkStart, walkEnd, effectStart, effectEnd, blocked, slipped, abductionStart, end, taxi } = timeline;
     const walked = time >= walkEnd;
     const driving = time >= walkStart && !walked && taxi;
-    const walkTime = time - walkStart - taxi / 2;
+    const taxiEntry = taxi * .51;
+    const taxiExit = taxi * .49;
+    const walkTime = time - walkStart - taxiEntry;
     const walkProgress = Math.max(0, Math.min(1, walkTime / Math.max(1, walkEnd - walkStart - taxi)));
     const effectProgress = Math.max(0, Math.min(1, (time - effectStart) / Math.max(1, effectEnd - effectStart)));
     const effects = time >= end ? replay.finalEffects : time >= abductionStart ? replay.effects : replay.initialEffects;
@@ -243,19 +244,19 @@ const ItemView = (() => {
     const rolling = time < diceEnd;
     const lookup = (time - launch) / Math.max(1, replay.diceDuration);
     const progress = Math.max(0, Math.min(1, lookup));
-    const hidden = new Set(effects.abductions.filter(event => event.kind !== "item" && !event.pawnReturned).map(event => event.slot));
+    const hidden = new Set(effects.abductions.filter(event => event.kind !== "item").map(event => event.slot));
     const settled = time >= effectEnd;
-    const stable = settled ? replay.positions : replay.initialPositions;
-    const placements = GameShared.pawnLayout(stable);
+    const stable = time >= end ? replay.finalPositions : settled ? replay.positions : replay.initialPositions;
+    const placements = GameShared.pawnLayout(stable, time < end ? replay.initialPins : []);
     const slipPhase = slipped ? (time - effectEnd) / slipped : -1;
     const blockPhase = blocked ? (time - effectEnd - slipped) / blocked : -1;
     replay.figures.forEach((figure, slot) => {
       const from = replay.initialPositions[slot];
       if (from === null || hidden.has(slot)) return;
       const move = replay.moves.find(event => event.slot === slot);
-      const taxiRider = driving && slot === replay.slot;
+      const taxiRider = driving && slot === replay.slot && walkTime > 0 && time < walkEnd - taxiExit;
       const moving = slot === replay.slot && !walked;
-      const [px, py] = settled ? tilePoint(replay.positions[slot])
+      const [px, py] = settled ? tilePoint(stable[slot])
         : moving ? along(from, replay.landing, walkProgress)
           : move && time >= effectStart ? along(move.from, move.to, effectProgress, move.direct)
             : tilePoint(slot === replay.slot ? replay.landing : from);
@@ -281,10 +282,32 @@ const ItemView = (() => {
         const ratio = .3 * Math.sin(blockPhase * Math.PI);
         miniature.translate((tx - x) * ratio, (ty - y) * ratio);
       }
-      if (taxiRider) drawSprite("item-autopilot.webp", 0, 0, TILE * 1.40, TILE);
-      drawPawn(figure, 0, taxiRider ? -TILE * .22 : 0, taxiRider ? size * .72 : size, flat);
+      if (!taxiRider) drawPawn(figure, 0, 0, size, flat);
       miniature.restore();
     });
+
+    if (driving) {
+      const from = replay.initialPositions[replay.slot];
+      const [startX, startY] = tilePoint(from);
+      const [lastX, lastY] = tilePoint(replay.landing);
+      const [toward] = tilePoint(from + Math.sign(replay.landing - from));
+      const east = toward === startX ? replay.landing > from : toward > startX;
+      let [x, y] = along(from, replay.landing, walkProgress);
+      if (walkTime <= 0) {
+        const entry = east ? -TILE : SIZE + TILE;
+        x = entry + (startX - entry) * Math.min(1, (time - walkStart) / (taxi * .42));
+        y = startY;
+      } else if (walkProgress >= 1) {
+        const exit = east ? SIZE + TILE : -TILE;
+        x = lastX + (exit - lastX) * Math.max(0, 1 - (walkEnd - time) / (taxi * .40));
+        y = lastY;
+      }
+      miniature.save();
+      miniature.translate(x, y);
+      if (!east) miniature.rotate(Math.PI);
+      drawSprite("item-autopilot.webp", 0, 0, TILE * 1.4);
+      miniature.restore();
+    }
 
     const pose = replay.dice[Math.round(progress * (replay.dice.length - 1))];
     if (pose) {
@@ -293,6 +316,7 @@ const ItemView = (() => {
       const height = rolling ? Math.min(TILE, pose[1] * TILE) : 0;
       miniature.save();
       miniature.translate(px, py - height);
+      miniature.scale(replay.scale ?? 1, replay.scale ?? 1);
       if (rolling) miniature.rotate(progress * Math.PI * 8);
       miniature.fillStyle = "#fbecd3";
       miniature.fillRect(-7, -7, 14, 14);
@@ -302,7 +326,7 @@ const ItemView = (() => {
       miniature.fillText(rolling ? 1 + Math.floor(progress * 35) % 6 : replay.roll, 0, 4);
       miniature.restore();
     }
-    drawBoardProps(effects, Math.max(0, Math.min(1, (time - abductionStart) / timing.abduction)));
+    drawBoardProps(effects, Math.max(0, Math.min(1, (time - abductionStart) / timing.abduction)), replay.abductions);
     if (replay.surprise?.item && walked && time < walkEnd + timing.surprise) {
       const [x, y] = tilePoint(replay.surprise.cell);
       const item = replay.surprise.item;

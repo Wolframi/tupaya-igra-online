@@ -5,9 +5,9 @@ const path = require("node:path");
 const { readFileSync } = require("node:fs");
 const { gzipSync } = require("node:zlib");
 const { randomInt } = require("node:crypto");
-const { BOARD_SIZE, FINISH, DICE_EFFECT_TURNS, START_SURPRISE, clampCell, pawnLocations, chooseThrowTarget, dieCell, resolveMove, nextOccupiedSlot, turnAfterThrow, applySurprise, shuffleSurprises } = require("./board-rules");
-const { rollDice, resizeDicePose } = require("./dice-physics");
-const { figures, items, minPlayers, maxPlayers } = require("./public/game-shared");
+const { BOARD_SIZE, FINISH, DICE_EFFECT_TURNS, START_SURPRISE, clampCell, pawnLocations, chooseThrowTarget, resolveMove, nextOccupiedSlot, turnAfterThrow, applySurprise, shuffleSurprises } = require("./board-rules");
+const { rollDice, resizeDicePose, occupiedDiceCells } = require("./dice-physics");
+const { figures, items, minPlayers, maxPlayers, pawnLayout } = require("./public/game-shared");
 const { createItemState, drawItem, useItem, abductAlongRoutes, advanceItems, blockedCells, liftedSlots, itemEffects } = require("./item-rules");
 
 const app = express();
@@ -16,7 +16,7 @@ const io = new Server(server);
 const PORT = Number(process.env.PORT || 5000);
 const HISTORY_LIMIT = 6;
 const OPENING_ROLL_DELAY = 3600;
-const TURN_TIMING = { launch: 440, dice: 1900, result: 950, recovery: 540, step: 320, face: 160, block: 920, surprise: 1000, slip: 720, resize: 520, handoff: 400, taxi: 820, abduction: 850 };
+const TURN_TIMING = { launch: 440, dice: 1900, result: 650, recovery: 540, step: 320, face: 160, block: 920, surprise: 850, slip: 720, resize: 520, handoff: 400, taxi: 1950, abduction: 1120 };
 const TURBO_DICE_TIME = 1150;
 const LARGE_DIE_SCALE = 1.55;
 const TINY_DIE_SCALE = .62;
@@ -49,6 +49,7 @@ function initialState(players = Array(maxPlayers).fill(null)) {
     rollAt: null,
     lastRoll: null,
     dicePose: null,
+    rollScale: 1,
     diceEffectsUntil: { large: 0, tiny: 0, bouncy: 0, turbo: 0, lucky: 0, soft: 0, double: 0 },
     diceDuration: TURN_TIMING.dice,
     rollFrames: null,
@@ -57,6 +58,7 @@ function initialState(players = Array(maxPlayers).fill(null)) {
     hits: [],
     nearMisses: [],
     flattened: Array(maxPlayers).fill(null),
+    flattenedAt: Array(maxPlayers).fill(null),
     recoveries: { walk: [], effect: [] },
     effectDuration: 0,
     lastEvent: null,
@@ -111,7 +113,7 @@ function publicState() {
   const timing = { ...TURN_TIMING, dice: state.diceDuration, effect: state.effectDuration };
   const effects = itemEffects(state);
   const replay = effects.televisions ? state.previousReplay : null;
-  return { boardSize: BOARD_SIZE, started, players, positions, puddles, turn, bonusPlayer, round, reversed, rolled, rollAt, serverTime: Date.now(), lastRoll, dicePose, diceScale, diceEffects, rollFrames, floorSounds, walkBlock, hits, nearMisses, flattened, recoveries, lastEvent, slips, lastSurprise, history, log, winner, winnerName, surprises: SURPRISE_CELLS, timing, effects, replay };
+  return { boardSize: BOARD_SIZE, started, players, positions, puddles, turn, bonusPlayer, round, reversed, rolled, rollAt, serverTime: Date.now(), lastRoll, dicePose, diceScale, rollScale: state.rollScale, diceEffects, rollFrames, floorSounds, walkBlock, hits, nearMisses, flattened, flattenedAt: state.flattenedAt, recoveries, lastEvent, slips, lastSurprise, history, log, winner, winnerName, surprises: SURPRISE_CELLS, timing, effects, replay };
 }
 
 function startIfReady() {
@@ -186,10 +188,11 @@ function scheduleTurn(origin, landing, firstThrow, next) {
     const nextSlot = state.winner !== null ? null : state.players[next] ? next
       : turnAfterThrow(next, [], state.positions, state.skipped, false, state.ufoSkips);
     advanceItems(state, nextSlot);
+    state.flattenedAt = state.flattenedAt.map((point, slot) => state.flattened[slot] === null ? null : point);
     if (state.winner === null) {
       state.previousReplay = {
         ...state.activeReplay, completedAt: Date.now(), finalEffects: itemEffects(state),
-        finalFlattened: state.flattened.map(hit => hit !== null)
+        finalFlattened: state.flattened.map(hit => hit !== null), finalPositions: state.positions.slice()
       };
       state.turn = nextSlot;
       state.round += 1;
@@ -234,6 +237,7 @@ function releasePlayer(token) {
   state.players[slot] = null;
   state.positions[slot] = null;
   state.flattened[slot] = null;
+  state.flattenedAt[slot] = null;
   state.skipped.delete(slot);
   state.ufoSkips.delete(slot);
   if (state.bonusPlayer === slot) state.bonusPlayer = null;
@@ -296,7 +300,11 @@ function rememberTurn(slot, roll, stride, origin, landing, blocks) {
       moves: event.moves.map(({ slot, from, to }) => ({ name: state.players[slot].name, from, to }))
     };
   }
-  if (state.lastAbductions.length) entry.abduction = state.lastAbductions.map(event => event.message).join(" ");
+  if (state.lastAbductions.length) {
+    entry.abduction = state.lastAbductions.map(event => event.message).join(" ");
+    entry.ufoCells = state.lastAbductions.flatMap(event => event.destination === null ? [] : [event.destination]);
+    entry.dropCell = state.lastAbductions.find(event => event.slot === slot && event.destination !== null)?.destination;
+  }
   state.lastSurprise = entry.surprise ?? null;
   state.history.unshift(entry);
   if (state.history.length > HISTORY_LIMIT) state.history.pop();
@@ -315,9 +323,13 @@ function rollTurn(slot, aim = null) {
   const initialPositions = state.positions.slice();
   const initialEffects = itemEffects(state);
   const initialFlattened = state.flattened.map(hit => hit !== null);
+  const initialPins = state.flattenedAt.slice();
   const taxis = state.players[slot].taxis;
   const carried = liftedSlots(state);
-  const targets = initialPositions.map((cell, index) => carried.has(index) || taxis && index === slot ? null : cell);
+  const physicalPositions = initialPositions.map((cell, index) => carried.has(index) ? null : cell);
+  const impactLayout = pawnLayout(physicalPositions, initialPins);
+  const targets = initialPositions.map((cell, index) =>
+    carried.has(index) || initialFlattened[index] && index !== slot || taxis && index === slot ? null : cell);
   const diceEffects = remainingDiceEffects();
   const { lucky, bouncy, turbo, soft, double } = diceEffects;
   const roll = randomInt(lucky ? 4 : 1, 7);
@@ -326,36 +338,48 @@ function rollTurn(slot, aim = null) {
   const direction = state.reversed ? -1 : 1;
   const intended = clampCell(origin + stride * direction);
   const target = soft || targets[slot] === null ? null : chooseThrowTarget(targets, slot, intended);
-  const pawns = soft ? [] : pawnLocations(initialPositions).filter(({ slot: pawn }) => targets[pawn] !== null);
+  const pawns = soft ? [] : pawnLocations(physicalPositions, initialPins).filter(({ slot: pawn }) => targets[pawn] !== null);
+  const scale = dieScale(diceEffects);
   const { frames, floorSounds, hits, nearMisses } = rollDice(roll, state.dicePose, pawns, aim, {
-    target, scale: dieScale(diceEffects), bouncy: Boolean(bouncy), turbo: Boolean(turbo)
+    target, scale, bouncy: Boolean(bouncy), turbo: Boolean(turbo)
   });
   const crushed = hits.some(hit => hit.slot === slot);
   const restingPose = frames.at(-1);
-  const occupied = soft ? null : dieCell(restingPose);
+  const occupied = soft ? [] : occupiedDiceCells(restingPose, scale);
   const missingCells = blockedCells(state);
-  const { to: landing, block: walkBlock, slip: walkSlip } =
+  let { to: landing, block: walkBlock, slip: walkSlip } =
     taxis ? { to: intended, block: null, slip: null }
       : resolveMove(slot, origin, crushed ? origin : intended, occupied, state.puddles, false, missingCells);
+  const walkAbductions = abductAlongRoutes(state, [{ slot, from: origin, to: landing }]);
+  const pickup = walkAbductions.find(event => event.destination !== null);
+  if (pickup) {
+    landing = pickup.cell;
+    walkBlock = null;
+    walkSlip = null;
+  }
   state.lastRoll = roll;
   state.diceDuration = turbo ? TURBO_DICE_TIME : TURN_TIMING.dice;
+  state.rollScale = scale;
   state.rollFrames = frames;
   state.floorSounds = floorSounds;
   state.dicePose = restingPose;
   state.walkBlock = walkBlock;
   state.hits = hits;
   state.nearMisses = nearMisses;
-  for (const hit of hits) state.flattened[hit.slot] = state.round;
+  for (const hit of hits) {
+    state.flattened[hit.slot] = state.round;
+    state.flattenedAt[hit.slot] = impactLayout[hit.slot];
+  }
   state.rolled = true;
   state.positions[slot] = landing;
   const nextGoal = state.reversed ? FINISH : 0;
   const canReverse = state.routeChanges < ROUTE_CHANGE_LIMIT && state.round >= state.nextRouteChange &&
     !state.positions.includes(nextGoal);
   const canRepeat = state.bonusPlayer !== slot;
-  state.lastEvent = crushed || walkBlock || walkSlip !== null ? null
+  state.lastEvent = pickup || crushed || walkBlock || walkSlip !== null ? null
     : drawItem(state, slot, landing) ??
       applySurprise(state.positions, slot, origin, state.reversed, occupied, state.surprises, {
-        canReverse, canRepeat, puddles: state.puddles, missingCells
+        canReverse, canRepeat, puddles: state.puddles, missingCells, carried
       });
   if (state.lastEvent?.reverseRoute) {
     state.reversed = !state.reversed;
@@ -365,6 +389,14 @@ function rollTurn(slot, aim = null) {
   const diceEffect = state.lastEvent?.diceEffect;
   if (diceEffect) activateDiceEffect(diceEffect, state.lastEvent.diceTurns);
   const effectMoves = state.lastEvent?.moves ?? [];
+  const effectAbductions = abductAlongRoutes(state, effectMoves);
+  for (const event of effectAbductions) {
+    if (event.destination === null) continue;
+    const move = effectMoves.find(entry => entry.slot === event.slot);
+    move.to = state.positions[event.slot] = event.cell;
+    state.lastEvent.positions[event.slot] = event.cell;
+    state.lastEvent.slips = state.lastEvent.slips.filter(slip => slip.slot !== event.slot);
+  }
   const effectBlocks = state.lastEvent?.blocks ?? [];
   const walkRecovery = (landing !== origin || walkBlock) && state.flattened[slot] !== null ? [slot] : [];
   for (const index of walkRecovery) state.flattened[index] = null;
@@ -381,9 +413,14 @@ function rollTurn(slot, aim = null) {
     message: `${state.players[slot].name} поскальзывается на клетке ${cell} и пропускает следующий ход.`
   }));
   const earnedExtraThrow = state.lastEvent?.extraThrow;
-  state.lastAbductions = abductAlongRoutes(state, [{ slot, from: origin, to: landing }, ...effectMoves]);
-  const abducted = state.lastAbductions.some(event => event.slot === slot && event.kind !== "item");
-  const extraThrow = earnedExtraThrow && !abducted && !slips.some(slip => slip.slot === slot);
+  state.lastAbductions = [...walkAbductions, ...effectAbductions];
+  const passengers = liftedSlots(state);
+  for (const { slot: passenger, destination } of state.lastAbductions) {
+    if (destination === null) continue;
+    state.flattened[passenger] = null;
+    state.flattenedAt[passenger] = null;
+  }
+  const extraThrow = earnedExtraThrow && !passengers.has(slot) && !slips.some(slip => slip.slot === slot);
   for (const slip of slips) {
     if (slip.slot !== slot || !earnedExtraThrow) state.skipped.add(slip.slot);
   }
@@ -391,7 +428,7 @@ function rollTurn(slot, aim = null) {
   const next = turnAfterThrow(slot, hits, state.positions, state.skipped, extraThrow, state.ufoSkips);
   rememberTurn(slot, roll, stride, origin, landing, blocks);
   state.activeReplay = {
-    round: state.round, slot, roll, taxis, initialPositions, initialEffects, initialFlattened,
+    round: state.round, slot, roll, scale, taxis, initialPositions, initialEffects, initialFlattened, initialPins,
     landing, positions: state.positions.slice(), moves: effectMoves, hits, slips: state.slips,
     effects: itemEffects(state), abductions: state.lastAbductions.map(event => event.id),
     figures: state.players.map(player => player?.figure ?? null), reversed: direction < 0,
@@ -403,10 +440,10 @@ function rollTurn(slot, aim = null) {
   state.log = "";
 
   const goal = state.reversed ? 0 : FINISH;
-  if (!crushed && state.positions[slot] === goal) {
+  if (!crushed && !passengers.has(slot) && state.positions[slot] === goal) {
     state.winner = slot;
   } else {
-    state.winner = effectMoves.find(move => move.slot !== slot && move.to === goal)?.slot ?? null;
+    state.winner = effectMoves.find(move => move.slot !== slot && move.to === goal && !passengers.has(move.slot))?.slot ?? null;
   }
   if (state.winner !== null) state.winnerName = state.players[state.winner].name;
   scheduleTurn(origin, landing, firstThrow, next);

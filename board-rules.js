@@ -158,8 +158,8 @@ function cellCenter(cell) {
   };
 }
 
-function pawnLocations(positions) {
-  return pawnLayout(positions).flatMap((placement, slot) => {
+function pawnLocations(positions, pinned) {
+  return pawnLayout(positions, pinned).flatMap((placement, slot) => {
     if (!placement) return [];
     const { x, z } = cellCenter(positions[slot]);
     return [{ slot, x: x + placement.x - .5, z: z + placement.y - .5, scale: placement.size / .72 }];
@@ -201,7 +201,11 @@ function blockedStep(slot, from, to, occupied, direct = false) {
 }
 
 function resolveMove(slot, from, to, occupied, puddles, direct = false, missingCells = []) {
-  let block = blockedStep(slot, from, to, occupied, direct);
+  let block = null;
+  for (const cell of Array.isArray(occupied) ? occupied : [occupied]) {
+    const obstacle = blockedStep(slot, from, to, cell, direct);
+    if (obstacle && (!block || Math.abs(cell - from) < Math.abs(block.cell - from))) block = obstacle;
+  }
   for (const cell of missingCells) {
     const gap = blockedStep(slot, from, to, cell, direct);
     if (gap && (!block || Math.abs(gap.cell - from) <= Math.abs(block.cell - from))) {
@@ -262,7 +266,7 @@ function shuffleSurprises(random = Math.random) {
 }
 
 function applySurprise(positions, slot, origin, reversed = false, occupied = null, surprises = SURPRISES,
-  { canReverse = true, canRepeat = true, puddles = [], missingCells = [] } = {}) {
+  { canReverse = true, canRepeat = true, puddles = [], missingCells = [], carried = new Set() } = {}) {
   const cell = positions[slot];
   const goal = reversed ? 0 : FINISH;
   const start = reversed ? FINISH : 0;
@@ -273,12 +277,13 @@ function applySurprise(positions, slot, origin, reversed = false, occupied = nul
   if (rule.extraThrow && !canRepeat) surprise = diceSurprise(cell, "double");
 
   const before = positions.slice();
-  const opponent = nextOccupiedSlot(positions, slot);
-  if (surprise.swap) {
+  const opponent = nextOccupiedSlot(positions.map((position, index) =>
+    index === slot || carried.has(index) ? null : position), slot);
+  if (surprise.swap && opponent >= 0) {
     [positions[slot], positions[opponent]] = [positions[opponent], positions[slot]];
   } else if (surprise.rewind) {
     positions[slot] = origin;
-  } else if (surprise.opponentCell !== undefined) {
+  } else if (surprise.opponentCell !== undefined && opponent >= 0) {
     positions[opponent] = surprise.opponentCell;
   } else if (surprise.rowStep) {
     const row = Math.floor(cell / BOARD_SIZE) + surprise.rowStep;
@@ -289,7 +294,7 @@ function applySurprise(positions, slot, origin, reversed = false, occupied = nul
     const [own, other] = surprise.coin ? [Math.random() < 0.5 ? -3 : 3, 0] : surprise.changes;
     const direction = reversed ? -1 : 1;
     positions[slot] = clampCell(cell + own * direction);
-    positions[opponent] = clampCell(positions[opponent] + other * direction);
+    if (opponent >= 0) positions[opponent] = clampCell(positions[opponent] + other * direction);
   }
   const { name, reverseRoute, diceEffect, diceTurns, extraThrow } = surprise;
   const description = reverseRoute

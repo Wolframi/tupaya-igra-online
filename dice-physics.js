@@ -23,6 +23,32 @@ function resizeDicePose(pose, scale) {
   return [Math.max(-edge, Math.min(edge, x)), height, Math.max(-edge, Math.min(edge, z)), ...rotation];
 }
 
+function occupiedDiceCells(pose, scale) {
+  const center = dieCell(pose);
+  if (scale <= 1) return center === null ? [] : [center];
+  const [x, , z, ...rotation] = pose;
+  const orientation = new Quaternion(...rotation);
+  const edge = orientation.vmult(new Vec3(1, 0, 0));
+  const other = orientation.vmult(new Vec3(0, 1, 0));
+  const axis = Math.hypot(edge.x, edge.z) > .5 ? edge : other;
+  const length = Math.hypot(axis.x, axis.z) || 1;
+  const ux = axis.x / length;
+  const uz = axis.z / length;
+  const reach = halfSize * scale;
+  // Ignore a die only grazing a tile's rim.
+  const core = .30;
+  const tileProjection = core * (Math.abs(ux) + Math.abs(uz));
+  const dieProjection = reach * (Math.abs(ux) + Math.abs(uz));
+  return Array.from({ length: BOARD_SIZE ** 2 }, (_, cell) => cell).filter(cell => {
+    const point = cellCenter(cell);
+    const dx = point.x - x;
+    const dz = point.z - z;
+    return Math.abs(dx) < dieProjection + core && Math.abs(dz) < dieProjection + core &&
+      Math.abs(dx * ux + dz * uz) < reach + tileProjection &&
+      Math.abs(dx * uz - dz * ux) < reach + tileProjection;
+  });
+}
+
 function makeDieShape(scale) {
   const extent = halfSize * scale;
   const inset = extent - roundRadius * scale * (2 / 3);
@@ -128,10 +154,10 @@ function launchAngle(position, restingPose, aim, target, random) {
 
 function simulateThrow(roll, restingPose, pawns, aim, { random, scale, bouncy, turbo }, acceptShortThrow, target = null) {
   const large = scale > 1;
-  const speedBoost = turbo ? 1.9 : bouncy ? 1.65 : large ? 1.16 : 1;
-  const liftBoost = bouncy ? 1.15 : large ? 1.07 : 1;
-  const wallBounce = bouncy ? .88 : large ? .59 : .48;
-  const landingBounce = bouncy ? .62 : large ? .48 : .39;
+  const speedBoost = turbo ? 1.9 : bouncy ? 1.65 : large ? .92 : 1;
+  const liftBoost = bouncy ? 1.15 : large ? .9 : 1;
+  const wallBounce = bouncy ? .88 : large ? .40 : .48;
+  const landingBounce = bouncy ? .62 : large ? .32 : .39;
   const world = new World({ gravity: new Vec3(0, -19, 0), allowSleep: true });
   world.solver.iterations = 16;
   const clay = new Material("clay");
@@ -176,7 +202,7 @@ function simulateThrow(roll, restingPose, pawns, aim, { random, scale, bouncy, t
   );
   const spin = new Vec3(velocity.z * 2.5, -3 + random() * 6, -velocity.x * 2.5);
   const die = new Body({
-    mass: 1,
+    mass: scale ** 3,
     shape: makeDieShape(scale),
     material: clay,
     position,
@@ -253,7 +279,7 @@ function simulateThrow(roll, restingPose, pawns, aim, { random, scale, bouncy, t
 function rollDice(roll, restingPose, pawns, aim = null, { target = null, random = Math.random, scale = 1, bouncy = false, turbo = false } = {}) {
   restingPose = resizeDicePose(restingPose, scale);
   const physics = { random, scale, bouncy, turbo };
-  if (target) {
+  if (target && (Number.isInteger(target.cell) || pawns.some(({ slot }) => slot === target.slot))) {
     const pawn = pawns.find(({ slot }) => slot === target.slot);
     const center = pawn ? { x: pawn.x, z: pawn.z } : cellCenter(target.cell);
     // Keep an aimed result only when the simulated throw actually reaches the target.
@@ -271,4 +297,4 @@ function rollDice(roll, restingPose, pawns, aim = null, { target = null, random 
   return simulateThrow(roll, restingPose, pawns, aim, physics, true);
 }
 
-module.exports = { rollDice, resizeDicePose };
+module.exports = { rollDice, resizeDicePose, occupiedDiceCells };
