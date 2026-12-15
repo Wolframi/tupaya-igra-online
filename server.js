@@ -7,7 +7,8 @@ const { gzipSync } = require("node:zlib");
 const { randomInt } = require("node:crypto");
 const { BOARD_SIZE, FINISH, DICE_EFFECT_TURNS, START_SURPRISE, clampCell, pawnLocations, chooseThrowTarget, dieCell, resolveMove, nextOccupiedSlot, turnAfterThrow, applySurprise, shuffleSurprises } = require("./board-rules");
 const { rollDice, resizeDicePose } = require("./dice-physics");
-const { figures, minPlayers, maxPlayers } = require("./public/game-shared");
+const { figures, items, minPlayers, maxPlayers } = require("./public/game-shared");
+const { createItemState, drawItem, useItem, abductAlongRoutes, advanceItems, blockedCells, liftedSlots, itemEffects } = require("./item-rules");
 
 const app = express();
 const server = http.createServer(app);
@@ -15,7 +16,7 @@ const io = new Server(server);
 const PORT = Number(process.env.PORT || 5000);
 const HISTORY_LIMIT = 6;
 const OPENING_ROLL_DELAY = 3600;
-const TURN_TIMING = { launch: 440, dice: 1900, result: 950, recovery: 540, step: 320, face: 160, block: 920, surprise: 1000, slip: 720, resize: 520, handoff: 400 };
+const TURN_TIMING = { launch: 440, dice: 1900, result: 950, recovery: 540, step: 320, face: 160, block: 920, surprise: 1000, slip: 720, resize: 520, handoff: 400, taxi: 820, abduction: 850 };
 const TURBO_DICE_TIME = 1150;
 const LARGE_DIE_SCALE = 1.55;
 const TINY_DIE_SCALE = .62;
@@ -28,9 +29,13 @@ let turnTimer;
 
 function initialState(players = Array(maxPlayers).fill(null)) {
   return {
-    players: players.map(player => player && { ...player, ready: false, items: ["water"] }),
+    players: players.map(player => player && { ...player, ready: false, items: [], taxis: 0 }),
     positions: players.map(player => player ? 0 : null),
     puddles: [],
+    ...createItemState(),
+    lastAbductions: [],
+    activeReplay: null,
+    previousReplay: null,
     started: false,
     skipped: new Set(),
     turn: null,
@@ -95,6 +100,7 @@ function publicState() {
     figure: player.figure,
     ready: player.ready,
     items: player.items,
+    taxis: player.taxis,
     connected: online.has(player.token)
   }));
   const { started, positions, puddles, turn, bonusPlayer, round, reversed, rolled, rollAt, lastRoll, rollFrames, floorSounds, walkBlock, hits, nearMisses, recoveries, lastEvent, slips, lastSurprise, history, log, winner, winnerName } = state;
@@ -103,7 +109,9 @@ function publicState() {
   const dicePose = resizeDicePose(state.dicePose, diceScale);
   const flattened = state.flattened.map(hitRound => hitRound !== null);
   const timing = { ...TURN_TIMING, dice: state.diceDuration, effect: state.effectDuration };
-  return { boardSize: BOARD_SIZE, started, players, positions, puddles, turn, bonusPlayer, round, reversed, rolled, rollAt, serverTime: Date.now(), lastRoll, dicePose, diceScale, diceEffects, rollFrames, floorSounds, walkBlock, hits, nearMisses, flattened, recoveries, lastEvent, slips, lastSurprise, history, log, winner, winnerName, surprises: SURPRISE_CELLS, timing };
+  const effects = itemEffects(state);
+  const replay = effects.televisions ? state.previousReplay : null;
+  return { boardSize: BOARD_SIZE, started, players, positions, puddles, turn, bonusPlayer, round, reversed, rolled, rollAt, serverTime: Date.now(), lastRoll, dicePose, diceScale, diceEffects, rollFrames, floorSounds, walkBlock, hits, nearMisses, flattened, recoveries, lastEvent, slips, lastSurprise, history, log, winner, winnerName, surprises: SURPRISE_CELLS, timing, effects, replay };
 }
 
 function startIfReady() {
@@ -151,7 +159,6 @@ function scheduleTurn(origin, landing, firstThrow, next) {
     const shouldRecover = slot === next || (slot !== state.turn && hitRound < state.round);
     return shouldRecover ? [slot] : [];
   });
-  if (state.winner !== null && !recovering.length) return;
   const steps = Math.abs(landing - origin) * TURN_TIMING.step;
   const facing = (Number(steps > 0) + Number(state.effectDuration > 0)) * TURN_TIMING.face;
   const surprise = state.lastEvent ? TURN_TIMING.surprise : 0;
@@ -159,8 +166,11 @@ function scheduleTurn(origin, landing, firstThrow, next) {
   const recoveryPhases = Object.values(state.recoveries).filter(slots => slots.length).length;
   const blockTime = state.walkBlock || state.lastEvent?.blocks.length ? TURN_TIMING.block : 0;
   const launch = firstThrow ? TURN_TIMING.launch : 0;
+  const taxi = state.players[state.turn].taxis && steps ? TURN_TIMING.taxi : 0;
+  const abduction = state.lastAbductions.length ? TURN_TIMING.abduction : 0;
   const duration = launch + state.diceDuration + TURN_TIMING.result + steps + surprise +
-    state.effectDuration + facing + blockTime + slip + recoveryPhases * TURN_TIMING.recovery + TURN_TIMING.handoff;
+    state.effectDuration + facing + blockTime + slip + recoveryPhases * TURN_TIMING.recovery +
+    TURN_TIMING.handoff + taxi + abduction;
   function finishTurn() {
     turnTimer = undefined;
     if (state.winner === null) {
@@ -172,7 +182,16 @@ function scheduleTurn(origin, landing, firstThrow, next) {
         broadcast();
         return;
       }
-      state.turn = state.players[next] ? next : turnAfterThrow(next, [], state.positions, state.skipped);
+    }
+    const nextSlot = state.winner !== null ? null : state.players[next] ? next
+      : turnAfterThrow(next, [], state.positions, state.skipped, false, state.ufoSkips);
+    advanceItems(state, nextSlot);
+    if (state.winner === null) {
+      state.previousReplay = {
+        ...state.activeReplay, completedAt: Date.now(), finalEffects: itemEffects(state),
+        finalFlattened: state.flattened.map(hit => hit !== null)
+      };
+      state.turn = nextSlot;
       state.round += 1;
       state.rolled = false;
       state.rollFrames = null;
@@ -216,6 +235,7 @@ function releasePlayer(token) {
   state.positions[slot] = null;
   state.flattened[slot] = null;
   state.skipped.delete(slot);
+  state.ufoSkips.delete(slot);
   if (state.bonusPlayer === slot) state.bonusPlayer = null;
   const count = state.players.filter(Boolean).length;
   if (state.started && count < minPlayers) {
@@ -223,7 +243,7 @@ function releasePlayer(token) {
     state = initialState(state.players);
   } else if (state.started && state.turn === slot && !state.rolled) {
     clearTurnTimer();
-    state.turn = turnAfterThrow(slot, [], state.positions, state.skipped);
+    state.turn = turnAfterThrow(slot, [], state.positions, state.skipped, false, state.ufoSkips);
     scheduleOpeningRoll();
   }
   startIfReady();
@@ -261,8 +281,9 @@ function rememberTurn(slot, roll, stride, origin, landing, blocks) {
   if (state.hits.length) entry.impact = impactMessage(slot, state.hits);
   if (state.slips.length) entry.slip = state.slips.map(slip => slip.message).join(" ");
   if (blocks.length) {
-    entry.blocked = blocks.map(({ slot, from, cell }) =>
-      `Кубик мешает игроку ${state.players[slot].name} пройти на клетку ${cell}. Фигурка останавливается на клетке ${from}.`
+    entry.blocked = blocks.map(({ slot, from, cell, reason }) => reason === "ufo"
+      ? `НЛО унесло клетку ${cell}. Фигурка останавливается на клетке ${from}.`
+      : `Кубик мешает игроку ${state.players[slot].name} пройти на клетку ${cell}. Фигурка останавливается на клетке ${from}.`
     ).join(" ");
   }
   const event = state.lastEvent;
@@ -270,10 +291,12 @@ function rememberTurn(slot, roll, stride, origin, landing, blocks) {
     entry.surprise = {
       cell: event.cell,
       name: event.name,
-      ...((event.diceEffect || event.reverseRoute || event.extraThrow || event.finish) && { description: event.description }),
+      ...(event.item && { item: event.item }),
+      ...((event.diceEffect || event.reverseRoute || event.extraThrow || event.finish || event.item) && { description: event.description }),
       moves: event.moves.map(({ slot, from, to }) => ({ name: state.players[slot].name, from, to }))
     };
   }
+  if (state.lastAbductions.length) entry.abduction = state.lastAbductions.map(event => event.message).join(" ");
   state.lastSurprise = entry.surprise ?? null;
   state.history.unshift(entry);
   if (state.history.length > HISTORY_LIMIT) state.history.pop();
@@ -289,23 +312,31 @@ function impactMessage(slot, hits) {
 
 function rollTurn(slot, aim = null) {
   const origin = state.positions[slot];
+  const initialPositions = state.positions.slice();
+  const initialEffects = itemEffects(state);
+  const initialFlattened = state.flattened.map(hit => hit !== null);
+  const taxis = state.players[slot].taxis;
+  const carried = liftedSlots(state);
+  const targets = initialPositions.map((cell, index) => carried.has(index) || taxis && index === slot ? null : cell);
   const diceEffects = remainingDiceEffects();
   const { lucky, bouncy, turbo, soft, double } = diceEffects;
   const roll = randomInt(lucky ? 4 : 1, 7);
-  const stride = double ? roll * 2 : roll;
+  const stride = double && !taxis ? roll * 2 : roll;
   const firstThrow = state.dicePose === null;
   const direction = state.reversed ? -1 : 1;
   const intended = clampCell(origin + stride * direction);
-  const target = soft ? null : chooseThrowTarget(state.positions, slot, intended);
-  const pawns = soft ? [] : pawnLocations(state.positions);
+  const target = soft || targets[slot] === null ? null : chooseThrowTarget(targets, slot, intended);
+  const pawns = soft ? [] : pawnLocations(initialPositions).filter(({ slot: pawn }) => targets[pawn] !== null);
   const { frames, floorSounds, hits, nearMisses } = rollDice(roll, state.dicePose, pawns, aim, {
     target, scale: dieScale(diceEffects), bouncy: Boolean(bouncy), turbo: Boolean(turbo)
   });
   const crushed = hits.some(hit => hit.slot === slot);
   const restingPose = frames.at(-1);
   const occupied = soft ? null : dieCell(restingPose);
+  const missingCells = blockedCells(state);
   const { to: landing, block: walkBlock, slip: walkSlip } =
-    resolveMove(slot, origin, crushed ? origin : intended, occupied, state.puddles);
+    taxis ? { to: intended, block: null, slip: null }
+      : resolveMove(slot, origin, crushed ? origin : intended, occupied, state.puddles, false, missingCells);
   state.lastRoll = roll;
   state.diceDuration = turbo ? TURBO_DICE_TIME : TURN_TIMING.dice;
   state.rollFrames = frames;
@@ -322,9 +353,10 @@ function rollTurn(slot, aim = null) {
     !state.positions.includes(nextGoal);
   const canRepeat = state.bonusPlayer !== slot;
   state.lastEvent = crushed || walkBlock || walkSlip !== null ? null
-    : applySurprise(state.positions, slot, origin, state.reversed, occupied, state.surprises, {
-      canReverse, canRepeat, puddles: state.puddles
-    });
+    : drawItem(state, slot, landing) ??
+      applySurprise(state.positions, slot, origin, state.reversed, occupied, state.surprises, {
+        canReverse, canRepeat, puddles: state.puddles, missingCells
+      });
   if (state.lastEvent?.reverseRoute) {
     state.reversed = !state.reversed;
     state.routeChanges += 1;
@@ -349,13 +381,25 @@ function rollTurn(slot, aim = null) {
     message: `${state.players[slot].name} поскальзывается на клетке ${cell} и пропускает следующий ход.`
   }));
   const earnedExtraThrow = state.lastEvent?.extraThrow;
-  const extraThrow = earnedExtraThrow && !slips.some(slip => slip.slot === slot);
+  state.lastAbductions = abductAlongRoutes(state, [{ slot, from: origin, to: landing }, ...effectMoves]);
+  const abducted = state.lastAbductions.some(event => event.slot === slot && event.kind !== "item");
+  const extraThrow = earnedExtraThrow && !abducted && !slips.some(slip => slip.slot === slot);
   for (const slip of slips) {
     if (slip.slot !== slot || !earnedExtraThrow) state.skipped.add(slip.slot);
   }
   state.bonusPlayer = extraThrow ? slot : null;
-  const next = turnAfterThrow(slot, hits, state.positions, state.skipped, extraThrow);
+  const next = turnAfterThrow(slot, hits, state.positions, state.skipped, extraThrow, state.ufoSkips);
   rememberTurn(slot, roll, stride, origin, landing, blocks);
+  state.activeReplay = {
+    round: state.round, slot, roll, taxis, initialPositions, initialEffects, initialFlattened,
+    landing, positions: state.positions.slice(), moves: effectMoves, hits, slips: state.slips,
+    effects: itemEffects(state), abductions: state.lastAbductions.map(event => event.id),
+    figures: state.players.map(player => player?.figure ?? null), reversed: direction < 0,
+    finalReversed: state.reversed, puddles: state.puddles.slice(), walkBlock, effectBlocks,
+    surprise: state.lastSurprise, recoveries: state.recoveries,
+    diceDuration: state.diceDuration, effectDuration: state.effectDuration, firstThrow,
+    dice: frames.filter((_, index) => index % 4 === 0 || index === frames.length - 1)
+  };
   state.log = "";
 
   const goal = state.reversed ? 0 : FINISH;
@@ -416,7 +460,7 @@ io.on("connection", socket => {
 
     if (previousSlot < 0) {
       if (!validFigure(figure)) return fail(socket, "Выберите фигурку.");
-      state.players[slot] = { token, name: cleanName(name), figure, ready: false, items: ["water"] };
+      state.players[slot] = { token, name: cleanName(name), figure, ready: false, items: [], taxis: 0 };
       state.positions[slot] = 0;
     }
     clearReconnectTimer(token);
@@ -459,7 +503,7 @@ io.on("connection", socket => {
     broadcast();
   });
 
-  socket.on("game:use-item", (item, acknowledge) => {
+  socket.on("game:use-item", (request, acknowledge) => {
     const reply = typeof acknowledge === "function" ? acknowledge : message => {
       if (message) fail(socket, message);
     };
@@ -467,13 +511,14 @@ io.on("connection", socket => {
     if (slot < 0 || !state.started || state.winner !== null || state.turn !== slot || state.rolled) {
       return reply("Предмет можно использовать в свой ход до броска.");
     }
-    if (item !== "water") return reply("Этот предмет недоступен.");
+    const { item, cell } = typeof request === "string" ? { item: request } : request ?? {};
+    if (typeof item !== "string" || !Object.hasOwn(items, item)) return reply("Этот предмет недоступен.");
     const inventory = state.players[slot].items;
     const index = inventory.indexOf(item);
     if (index < 0) return reply("Предмет уже использован.");
+    const message = useItem(state, slot, item, cell);
+    if (message) return reply(message);
     inventory.splice(index, 1);
-    state.puddles.push({ cell: state.positions[slot], owner: slot });
-    state.log = `${state.players[slot].name} выливает воду на клетке ${state.positions[slot]}.`;
     broadcast();
     reply();
   });

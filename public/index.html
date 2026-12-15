@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="styles.css">
   <link rel="stylesheet" href="clay-themes.css">
   <link rel="stylesheet" href="clay-board-contours.css">
+  <link rel="stylesheet" href="game-items.css">
   <link rel="prefetch" href="cursors/teal-grabbing.png" as="image" media="(any-pointer: fine) and (forced-colors: none)">
   <link rel="prefetch" href="cursors/honey-grabbing.png" as="image" media="(any-pointer: fine) and (forced-colors: none)">
   <link rel="preload" as="image" href="clay-figure-frame-selected.webp">
@@ -23,6 +24,7 @@
   <script type="importmap">{"imports":{"three":"/vendor/three/three.module.js"}}</script>
   <script src="/socket.io/socket.io.js" defer></script>
   <script src="game-shared.js" defer></script>
+  <script src="game-items.js" defer></script>
   <script src="game.js" defer></script>
 </head>
 <body>
@@ -73,6 +75,11 @@
             </div>
           </header>
 
+          <div class="televisions" id="televisions" aria-label="Телевизоры над полем" hidden></div>
+          <div class="crane-picker" id="crane-picker" hidden>
+            <span>Выбери клетку для стройки.</span>
+            <button type="button" class="button" id="cancel-crane">Отмена</button>
+          </div>
           <div class="board" id="board">
             <div class="board-art" aria-hidden="true">
               <!-- Source image row boundaries. Each band follows one row of the game grid. -->
@@ -91,6 +98,7 @@
             </div>
             <ol class="trail-stops" id="trail-stops" start="0" aria-label="Маршрут от старта до финиша"></ol>
             <div class="moving-pieces" id="moving-pieces" aria-hidden="true"></div>
+            <div class="board-items" id="board-items" aria-hidden="true"></div>
             <div class="board-dice" id="board-dice" hidden>
               <div class="dice-stage" id="dice-stage" aria-hidden="true">
                 <canvas class="dice-canvas" id="dice-canvas" hidden></canvas>

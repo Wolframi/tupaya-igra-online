@@ -200,8 +200,14 @@ function blockedStep(slot, from, to, occupied, direct = false) {
     : null;
 }
 
-function resolveMove(slot, from, to, occupied, puddles, direct = false) {
-  const block = blockedStep(slot, from, to, occupied, direct);
+function resolveMove(slot, from, to, occupied, puddles, direct = false, missingCells = []) {
+  let block = blockedStep(slot, from, to, occupied, direct);
+  for (const cell of missingCells) {
+    const gap = blockedStep(slot, from, to, cell, direct);
+    if (gap && (!block || Math.abs(gap.cell - from) <= Math.abs(block.cell - from))) {
+      block = { ...gap, reason: "ufo" };
+    }
+  }
   const end = block?.from ?? to;
   const direction = Math.sign(end - from);
   let slip = null;
@@ -221,14 +227,25 @@ function nextOccupiedSlot(positions, slot) {
   return -1;
 }
 
-function turnAfterThrow(slot, hits, positions, skipped = new Set(), extraThrow = false) {
+function turnAfterThrow(slot, hits, positions, skipped = new Set(), extraThrow = false, extraSkips = new Map()) {
   for (const hit of hits) {
     if (hit.slot !== slot) skipped.add(hit.slot);
   }
 
   if (extraThrow) return slot;
   let next = nextOccupiedSlot(positions, slot);
-  while (skipped.delete(next)) next = nextOccupiedSlot(positions, next);
+  while (next >= 0) {
+    const remaining = extraSkips.get(next) ?? 0;
+    if (skipped.delete(next)) {
+      next = nextOccupiedSlot(positions, next);
+    } else if (remaining > 0) {
+      if (remaining === 1) extraSkips.delete(next);
+      else extraSkips.set(next, remaining - 1);
+      next = nextOccupiedSlot(positions, next);
+    } else {
+      break;
+    }
+  }
   return next;
 }
 
@@ -245,7 +262,7 @@ function shuffleSurprises(random = Math.random) {
 }
 
 function applySurprise(positions, slot, origin, reversed = false, occupied = null, surprises = SURPRISES,
-  { canReverse = true, canRepeat = true, puddles = [] } = {}) {
+  { canReverse = true, canRepeat = true, puddles = [], missingCells = [] } = {}) {
   const cell = positions[slot];
   const goal = reversed ? 0 : FINISH;
   const start = reversed ? FINISH : 0;
@@ -283,7 +300,7 @@ function applySurprise(positions, slot, origin, reversed = false, occupied = nul
   const slips = [];
   const moves = positions.flatMap((destination, slot) => {
     const from = before[slot];
-    const { to, block, slip } = resolveMove(slot, from, destination, occupied, puddles, direct);
+    const { to, block, slip } = resolveMove(slot, from, destination, occupied, puddles, direct, missingCells);
     positions[slot] = to;
     if (block) blocks.push(block);
     if (slip !== null) slips.push({ slot, cell: slip });

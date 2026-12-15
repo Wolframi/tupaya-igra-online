@@ -13,6 +13,7 @@ let slot = -1;
 let joinPending = false;
 let figurePending;
 let itemPending;
+let selectingCrane = false;
 let toastTimer;
 
 let registration;
@@ -158,8 +159,12 @@ function createBoard(size) {
     puddle.setAttribute("role", "img");
     puddle.setAttribute("aria-label", `Лужа на клетке ${cell}`);
     const pieces = element("div", "stop-pieces");
-    stop.append(puddle, pieces);
-    return { stop, pieces, puddle, label };
+    const build = element("button", "crane-cell");
+    build.type = "button";
+    build.setAttribute("aria-label", `Строить на клетке ${cell}`);
+    build.hidden = true;
+    stop.append(puddle, pieces, build);
+    return { stop, pieces, puddle, label, build };
   });
   boardTiles.replaceChildren(...stops.map(({ stop }) => stop));
 }
@@ -255,6 +260,14 @@ function renderPlayers(players, positions, active, started) {
     avatar.append(monster(player.figure));
     const name = element("strong", "player-name", player.name);
     if (slot === index) name.append(" ", element("span", "player-self", "· вы"));
+    if (started && player.taxis) {
+      const taxi = element("span", "player-taxi item-art");
+      taxi.dataset.item = "autopilot";
+      taxi.setAttribute("role", "img");
+      taxi.setAttribute("aria-label", `Автопилот · машин ${player.taxis}`);
+      taxi.title = "Автопилот включён";
+      name.append(taxi);
+    }
     row.append(avatar, name);
 
     if (!player.connected || !started || isActive) {
@@ -541,7 +554,7 @@ function renderRollHistory(visible) {
   lastHistory = signature;
   const list = byId("recent-turns");
   list.hidden = !history.length;
-  list.replaceChildren(...history.map(({ name, roll, stride, origin, landing, destination, surprise, impact, blocked, slip }) => {
+  list.replaceChildren(...history.map(({ name, roll, stride, origin, landing, destination, surprise, impact, blocked, slip, abduction }) => {
     const row = element("li", "recent-turn");
     const number = element("span", "recent-number", roll);
     number.title = "Выпало " + roll;
@@ -552,6 +565,7 @@ function renderRollHistory(visible) {
     if (impact) detail.append(element("span", "recent-outcome", impact));
     if (blocked) detail.append(element("span", "recent-outcome", blocked));
     if (slip) detail.append(element("span", "recent-outcome", slip));
+    if (abduction) detail.append(element("span", "recent-outcome", abduction));
     if (surprise) {
       const effect = element("span", "recent-outcome");
       effect.append(element("strong", "recent-surprise", surprise.name), " · " + describeSurpriseMoves(surprise));
@@ -860,6 +874,12 @@ function animateBlocked(playback, blocks, pose) {
   if (!playback.motion) return pause(playback, playback.timing.block);
   const attempts = blocks.flatMap(block => {
     const piece = boardPieces[block.slot];
+    if (block.reason === "ufo") {
+      if (!piece?.isConnected) return [];
+      const animation = playFrames(playback, piece, [{ scale: "1" }, { scale: ".87 1.12" }, { scale: "1" }],
+        { duration: playback.timing.block, easing: "ease-in-out" });
+      return [{ animation }];
+    }
     return piece?.isConnected ? [tryMovingDie(playback, piece, block, pose)] : [];
   });
   if (!attempts.length) return pause(playback, playback.timing.block);
@@ -1013,10 +1033,10 @@ async function playSurprise(playback, snapshot, event) {
     diePose: playback.diceEffects?.soft ? null : snapshot.dicePose,
     slips: snapshot.slips
   });
-  if (turnPlayback !== playback || !event.blocks?.length) return;
+  if (turnPlayback !== playback) return;
   playback.positions = snapshot.positions;
   playback.moving.clear();
-  await animateBlocked(playback, event.blocks, snapshot.dicePose);
+  if (event.blocks?.length) await animateBlocked(playback, event.blocks, snapshot.dicePose);
 }
 
 async function animateSlip(playback, slip, sprite, previous) {
@@ -1064,6 +1084,55 @@ async function animateSlip(playback, slip, sprite, previous) {
   }
 }
 
+async function animateTaxi(playback, slot, destination, walkDuration) {
+  const from = playback.positions[slot];
+  if (from === destination) return;
+  const duration = walkDuration + playback.timing.taxi;
+  const layer = byId("moving-pieces");
+  const bounds = layer.getBoundingClientRect();
+  if (!playback.motion || !bounds.width) return pause(playback, duration);
+
+  const step = Math.sign(destination - from);
+  const distance = Math.abs(destination - from);
+  const boarding = playback.timing.taxi / 2;
+  const frames = Array.from({ length: distance + 1 }, (_, index) => {
+    const cell = from + step * index;
+    const { x, y } = pointOnCell(cell, [.5, .5], bounds);
+    const next = index === distance ? cell : cell + step;
+    const facing = (columnOf(next, boardSize) - columnOf(cell, boardSize)) || previousFacing(cell, step);
+    return {
+      left: `${x}%`, top: `${y}%`, transform: `translate(-50%, -50%) scaleX(${facing})`,
+      offset: (boarding + walkDuration * index / distance) / duration
+    };
+  });
+  const first = frames[0];
+  const last = frames.at(-1);
+  frames.unshift({ ...first, offset: 0, opacity: 0, translate: "-45% 28%" },
+    { ...first, offset: first.offset * .72, opacity: 1, translate: "0 0" });
+  frames.push({ ...last, offset: 1, opacity: 0, translate: "46% -24%" });
+
+  const taxi = element("span", "board-taxi");
+  const rider = createPiece(playback.players, slot);
+  rider.classList.add("taxi-rider");
+  taxi.style.setProperty("--convoy", Math.min(playback.players[slot].taxis - 1, 3));
+  const train = playback.players[slot].taxis > 1 ? element("span", "taxi-convoy") : null;
+  if (train) taxi.append(train);
+  taxi.append(rider);
+  layer.append(taxi);
+  playback.moving.add(slot);
+  render();
+  try {
+    await playFrames(playback, taxi, frames, { duration, fill: "both", easing: "linear" });
+  } finally {
+    taxi.remove();
+  }
+}
+
+function previousFacing(cell, step) {
+  if (cell - step < 0 || cell - step > lastCell) return step;
+  return Math.sign(columnOf(cell, boardSize) - columnOf(cell - step, boardSize)) || step;
+}
+
 async function playTurn(previous, snapshot) {
   cancelDiceResize();
   const active = snapshot.turn;
@@ -1093,6 +1162,7 @@ async function playTurn(previous, snapshot) {
     roll: snapshot.lastRoll,
     event: null
   };
+  playback.effects = previous.effects;
   const firstHit = playback.motion ? snapshot.hits.find(hit => !playback.flattened[hit.slot]) : null;
   const firstImpact = firstHit ? playback.timing.dice * firstHit.progress : playback.timing.dice;
   // Hold the opening pose for an early hit and fit the roll into the same phase.
@@ -1127,10 +1197,12 @@ async function playTurn(previous, snapshot) {
       await recoverPawns(playback, walkRecovery);
       if (turnPlayback !== playback) return;
     }
-    playback.phase = "walk";
+    const taxis = playback.players[active]?.taxis;
+    playback.phase = taxis ? "taxi" : "walk";
     render();
     const walkDuration = Math.abs(landing[active] - playback.positions[active]) * playback.timing.step;
-    await animatePawns(playback, landing, walkDuration, {
+    if (taxis) await animateTaxi(playback, active, landing[active], walkDuration);
+    else await animatePawns(playback, landing, walkDuration, {
       diePose: playback.diceEffects?.soft ? null : restingPose,
       slips: event ? [] : snapshot.slips
     });
@@ -1142,6 +1214,13 @@ async function playTurn(previous, snapshot) {
     } else if (event) {
       await playSurprise(playback, snapshot, event);
     }
+    if (turnPlayback !== playback || !summary.abduction) return;
+    playback.positions = snapshot.positions;
+    playback.moving.clear();
+    playback.phase = "abduction";
+    playback.effects = snapshot.effects;
+    render();
+    await pause(playback, playback.timing.abduction);
   } finally {
     if (turnPlayback === playback) {
       turnPlayback = null;
@@ -1169,6 +1248,8 @@ function receiveState(snapshot, mayAnimate) {
   const newRoll = !layoutChanged && sameTurn && !previous.rolled && snapshot.rolled && snapshot.lastRoll;
   const reset = previous && (snapshot.round < previous.round || (sameTurn && previous.rolled && !snapshot.rolled));
   const departed = previous?.players.some((player, index) => player && !snapshot.players[index]);
+  if (!snapshot.started || snapshot.turn !== slot || snapshot.rolled) selectingCrane = false;
+  ItemView.renderTelevisions(snapshot.effects?.televisions ?? 0, snapshot.replay, snapshot.serverTime, snapshot.timing);
   if (turnPlayback && (reset || newRoll || departed)) cancelPlayback();
   if (layoutChanged || (previous?.started && !snapshot.started)) pawnHeadings.fill(0);
   if (snapshot.rolled || reset || !snapshot.started) rollRequested = false;
@@ -1189,11 +1270,13 @@ function turnMessage({ phase, summary, landing, event }) {
       : `Фишка пойдёт с клетки ${summary.origin} на клетку ${landing}.`;
     case "recover": return "Придавленные фишки встают.";
     case "walk": return summary.origin === landing ? `Фишка остаётся на клетке ${landing}.` : `Фишка идёт на клетку ${landing}.`;
-    case "surprise": return `Фишка открыла сюрприз на клетке ${event.cell}.`;
+    case "taxi": return `Такси везёт фишку на клетку ${landing}.`;
+    case "surprise": return event.item ? event.description : `Фишка открыла сюрприз на клетке ${event.cell}.`;
     case "effect": return describeTurnMove(summary);
+    case "abduction": return summary.abduction;
     case "slip": return turnPlayback.slips.map(slip => slip.message).join(" ");
-    case "blocked": return turnPlayback.blocks.map(({ slot, from, cell }) =>
-      `Кубик закрыл клетку ${cell}. Фишка игрока ${turnPlayback.players[slot].name} остановилась на клетке ${from}.`
+    case "blocked": return turnPlayback.blocks.map(({ slot, from, cell, reason }) =>
+      `${reason === "ufo" ? "НЛО унесло" : "Кубик закрыл"} клетку ${cell}. Фишка игрока ${turnPlayback.players[slot].name} остановилась на клетке ${from}.`
     ).join(" ");
   }
 }
@@ -1208,7 +1291,7 @@ function renderTurnResult(visible) {
   renderLastSurprise(turnPlayback ? turnPlayback.surprise : visible?.lastSurprise);
 
   const messages = rolling || !summary ? []
-    : [summary.impact, ...(!turnPlayback ? [summary.blocked, summary.slip] : [])].filter(Boolean);
+    : [summary.impact, ...(!turnPlayback ? [summary.blocked, summary.slip, summary.abduction] : [])].filter(Boolean);
   const notes = byId("turn-notes");
   notes.hidden = !messages.length;
   const signature = messages.join("\n");
@@ -1305,11 +1388,13 @@ function render() {
   const yourTurn = isPlayer && current === slot;
   const extraThrow = started && !visible.rolled && current === visible.bonusPlayer;
   const canUseItem = yourTurn && socket.connected && started && winner === null && !visible.rolled && !busy && !itemPending;
-  const canRoll = canUseItem && Boolean(visible.dicePose);
+  const choosingCell = canUseItem && selectingCrane;
+  const canRoll = canUseItem && !choosingCell && Boolean(visible.dicePose);
   const launching = turnPlayback?.phase === "launch";
 
   renderLobby(state?.players ?? initialPlayers, Boolean(state?.started));
-  renderInventory(state?.players[slot], started && winner === null, canUseItem);
+  renderInventory(state?.players[slot], started && winner === null, canUseItem && !choosingCell);
+  ItemView.renderCranePicker(stops, choosingCell, lastCell);
   byId("match-status").hidden = !started;
   byId("restart").hidden = !isPlayer || !started;
   byId("restart").disabled = !socket.connected || busy;
@@ -1331,7 +1416,14 @@ function render() {
         ? `Ждём подключения игрока ${players[current].name}`
         : players[current] ? "Ходит " + players[current].name : "Завершаем ход…")
         : "Ждём готовности игроков");
-  renderBoard(players, positions, turnPlayback ? turnPlayback.event : visible?.lastEvent, turnPlayback?.moving, turnPlayback?.flattened ?? visible?.flattened, reversed, winner);
+  const world = turnPlayback?.effects ?? visible?.effects;
+  const hidden = new Set(turnPlayback?.moving);
+  for (const event of world?.abductions ?? []) {
+    if (event.kind !== "item" && !event.pawnReturned) hidden.add(event.slot);
+  }
+  renderBoard(players, positions, turnPlayback ? turnPlayback.event : visible?.lastEvent, hidden, turnPlayback?.flattened ?? visible?.flattened, reversed, winner);
+  const reward = turnPlayback?.phase === "surprise" && turnPlayback.event?.item ? turnPlayback.event : null;
+  ItemView.renderBoardEffects(stops, world, boardSize, pointOnCell, monster, reward);
   renderPlayers(players, positions, started && winner === null ? current : -1, started);
 
   diceLaunch.hidden = !launching || !turnPlayback.motion;
@@ -1474,18 +1566,41 @@ byId("ready").addEventListener("click", () => {
   const player = state?.players[slot];
   if (player && !state.started) socket.emit("game:ready", !player.ready);
 });
-byId("inventory").addEventListener("click", event => {
-  const button = event.target.closest("button:enabled");
-  if (!button || itemPending || !socket.connected) return;
-  const request = { item: button.dataset.item };
+function requestItem(request) {
   itemPending = request;
   render();
-  socket.timeout(5000).emit("game:use-item", request.item, (error, message) => {
+  socket.timeout(5000).emit("game:use-item", request, (error, message) => {
     if (itemPending !== request) return;
     itemPending = undefined;
     render();
     if (error || message) notify(message ?? "Сервер не подтвердил использование предмета.");
   });
+}
+
+byId("inventory").addEventListener("click", event => {
+  const button = event.target.closest("button:enabled");
+  if (!button || itemPending || !socket.connected) return;
+  if (button.dataset.item !== "crane") {
+    requestItem({ item: button.dataset.item });
+    return;
+  }
+  selectingCrane = true;
+  render();
+  byId("cancel-crane").focus();
+});
+
+byId("cancel-crane").addEventListener("click", () => {
+  selectingCrane = false;
+  render();
+  byId("inventory").querySelector('[data-item="crane"]')?.focus();
+});
+
+boardTiles.addEventListener("click", event => {
+  const button = event.target.closest(".crane-cell");
+  if (!button || !selectingCrane || itemPending || !socket.connected) return;
+  const cell = Number(button.parentElement.dataset.cell);
+  selectingCrane = false;
+  requestItem({ item: "crane", cell });
 });
 
 function requestRoll(aim = null) {

@@ -9,7 +9,13 @@ const GameShared = (() => {
   });
   const maxPlayers = 6;
   const minPlayers = 2;
-  const items = Object.freeze({ water: "Ведро с водой" });
+  const items = Object.freeze({
+    water: "Ведро с водой",
+    autopilot: "Автопилот",
+    television: "Телевизор",
+    crane: "Строительный кран",
+    ufo: "НЛО"
+  });
   const diceEffectNames = Object.freeze({
     large: "Кубик-гигант",
     tiny: "Кубик-крошка",
